@@ -154,6 +154,7 @@ _WIFI_MISS_COUNT: Dict[str, int] = {}
 _RECENT_WLAN_MACS: Set[str] = set()
 _WARNED_SUSPICIOUS_MACS: Set[str] = set()
 _CYCLE_COUNT = 0
+_PENDING_ALERTS: List[Dict[str, Any]] = []
 _CORRELATION_ENGINE = CorrelationEngine()
 _IDENTITY_ENGINE = IdentityEngine()
 
@@ -307,6 +308,12 @@ def _evaluate_schedules(
             except Exception as exc:
                 print(f"[SCHED] SSID {ssid_id} error: {exc}")
 
+    blocked_persisted: Set[str] = {
+        norm_mac(m) for m in (_SCHEDULES_CACHE.get("blockedMacs") or []) if m
+    }
+    _SCHEDULE_BLOCKED_MACS.update(blocked_persisted)
+    active_rule_macs: Set[str] = set()
+
     for tr in _SCHEDULES_CACHE.get("timeRules") or []:
         if not tr.get("enabled"):
             continue
@@ -315,6 +322,8 @@ def _evaluate_schedules(
         if not mac:
             continue
         in_win = _is_in_time_window(tr.get("start", "23:00"), tr.get("end", "07:00"), tr.get("days"))
+        if in_win:
+            active_rule_macs.add(mac)
         is_blk = mac in blocked_by_mac
         if in_win and not is_blk:
             try:
@@ -325,17 +334,28 @@ def _evaluate_schedules(
                     changed = True
             except Exception as exc:
                 print(f"[SCHED] Block {mac} error: {exc}")
-        elif not in_win and is_blk and mac in _SCHEDULE_BLOCKED_MACS:
+
+    # Unblock any MAC previously blocked by schedule that is no longer in an active window
+    for mac in list(_SCHEDULE_BLOCKED_MACS):
+        if mac in active_rule_macs:
+            continue
+        if mac in blocked_by_mac:
             try:
                 inst_id = blocked_by_mac[mac].get("_InstID", "")
                 if inst_id:
-                    print(f"[SCHED] Restoring {name} ({mac}) after scheduled window")
+                    print(f"[SCHED] Restoring {mac} after scheduled window")
                     res = client.unblock_mac(inst_id)
                     if "<IF_ERRORSTR>SUCC</IF_ERRORSTR>" in res:
                         _SCHEDULE_BLOCKED_MACS.discard(mac)
                         changed = True
             except Exception as exc:
                 print(f"[SCHED] Unblock {mac} error: {exc}")
+        else:
+            _SCHEDULE_BLOCKED_MACS.discard(mac)
+
+    if set(_SCHEDULES_CACHE.get("blockedMacs") or []) != _SCHEDULE_BLOCKED_MACS:
+        _SCHEDULES_CACHE["blockedMacs"] = sorted(_SCHEDULE_BLOCKED_MACS)
+        _save_schedules_cache(_SCHEDULES_CACHE)
     return changed
 
 
@@ -544,7 +564,23 @@ def _execute_commands(
             if ip_addr:
                 print(f"[CMD] Pinning DHCP Static {name} ({mac} -> {ip_addr})...")
                 res_xml = client.add_dhcp_static_rule(name, ip_addr, mac)
-                print(f"[CMD] DHCP Static add: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:180]}")
+                if "IF_ERRORSTR>SUCC" in res_xml:
+                    print("[CMD] DHCP Static add: SUCC")
+                else:
+                    print(f"[CMD] DHCP Static add failed: {res_xml[:180]}")
+                    err_msg = (
+                        "جدول تثبيت العناوين في ZTE ممتلئ (-12) — احذف قاعدة قديمة أولاً"
+                        if "-12" in res_xml
+                        else "فشل تثبيت IP في الراوتر — تحقق من البيانات"
+                    )
+                    _PENDING_ALERTS.append(
+                        {
+                            "type": "dhcp_static_error",
+                            "mac": mac,
+                            "name": f"تثبيت IP ({name})",
+                            "message": err_msg,
+                        }
+                    )
                 executed_any = True
         elif action == "delete_dhcp_static":
             inst_id = str(cmd.get("instId") or "").strip()
@@ -1568,20 +1604,24 @@ def run_once(
         "dest": port_mirror_raw.get("MirrorDest", ""),
     }
 
+    if _PENDING_ALERTS:
+        alerts.extend(_PENDING_ALERTS)
+        _PENDING_ALERTS.clear()
+
     try:
         if _evaluate_schedules(client, wlan_ssids, blocked_by_mac):
-            blocked_raw = client.get_blocked_macs()
+            blocked_raw = client.get_mac_filters()
             blocked_by_mac = {
-                norm_mac(b.get("SrcMac", "")): b for b in blocked_raw if b.get("SrcMac")
+                norm_mac(b.get("SrcMacAddr", "")): b for b in blocked_raw if b.get("SrcMacAddr")
             }
             blocked_rules = [
                 {
                     "instId": b.get("_InstID", ""),
                     "name": b.get("Name", ""),
-                    "mac": norm_mac(b.get("SrcMac", "")),
+                    "mac": norm_mac(b.get("SrcMacAddr", "")),
                 }
                 for b in blocked_raw
-                if b.get("SrcMac")
+                if b.get("SrcMacAddr")
             ]
     except Exception as exc:
         print(f"[SCHED] Evaluation error: {exc}")

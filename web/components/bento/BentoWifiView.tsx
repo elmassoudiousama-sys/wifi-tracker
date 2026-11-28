@@ -795,6 +795,7 @@ export function BentoWifiView() {
             <div className="flex flex-col gap-3">
               {wlanRadios.map((rad) => {
                 const is5G = (rad.band || "").includes("5G");
+                const cleanPower = String(rad.txPower || "100").replace("%", "");
                 const channels = is5G
                   ? ["36", "40", "44", "48", "52", "56", "60", "64", "100", "149", "153", "157", "161"]
                   : ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"];
@@ -813,7 +814,7 @@ export function BentoWifiView() {
                           {rad.band || rad.instId}
                         </span>
                         <span className="text-[11.5px] font-[700] text-[#6B6880] ltr-num">
-                          {rad.autoChannel ? "Auto" : `Ch ${rad.channel}`} · {rad.txPower}% · {rad.bandWidth || "Auto"}
+                          {rad.autoChannel ? "Auto" : `Ch ${rad.channel}`} · {cleanPower}% · {rad.bandWidth || "Auto"}
                         </span>
                       </div>
                       <button
@@ -844,11 +845,11 @@ export function BentoWifiView() {
                               type="button"
                               onClick={() =>
                                 sendCommand("set_radio_config", rad.instId, rad.band || rad.instId, rad.instId, {
-                                  txPower: pwr,
+                                  txPower: `${pwr}%`,
                                 })
                               }
                               className={`px-2 py-1 rounded-[8px] text-[10.5px] font-[900] ltr-num cursor-pointer ${
-                                String(rad.txPower) === pwr
+                                cleanPower === pwr
                                   ? "bg-[#5B3DF5] text-white"
                                   : "bg-white text-[#14121F] border border-[#E2E0EE]"
                               }`}

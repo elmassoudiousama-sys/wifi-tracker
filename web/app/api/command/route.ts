@@ -150,17 +150,22 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "set_ssid_config") {
-    if (!instId) {
-      return NextResponse.json({ error: "Missing instId for SSID config" }, { status: 400 });
+    const cleanInstId = String(instId || "").trim();
+    if (!/^DEV\.WIFI\.AP\d+$/.test(cleanInstId)) {
+      return NextResponse.json({ error: "Invalid SSID instId" }, { status: 400 });
     }
-    const cleanEssid = typeof essid === "string" && essid.trim() ? essid.trim().slice(0, 32) : undefined;
+    const stripCtrl = (v: string) => v.replace(/[\x00-\x1F\x7F]/g, "");
+    const cleanEssid =
+      typeof essid === "string" && stripCtrl(essid).trim()
+        ? stripCtrl(essid).trim().slice(0, 32)
+        : undefined;
     const cleanMax =
       typeof maxUsers === "number" && Number.isFinite(maxUsers)
         ? Math.max(1, Math.min(64, Math.round(maxUsers)))
         : undefined;
     const cleanPsk =
-      typeof keyPassphrase === "string" && keyPassphrase.trim().length > 0
-        ? keyPassphrase.trim()
+      typeof keyPassphrase === "string" && stripCtrl(keyPassphrase).trim().length > 0
+        ? stripCtrl(keyPassphrase).trim()
         : undefined;
     if (cleanPsk !== undefined && (cleanPsk.length < 8 || cleanPsk.length > 63)) {
       return NextResponse.json(
@@ -255,8 +260,8 @@ export async function POST(req: NextRequest) {
 
   if (action === "set_radio_config") {
     const targetId = String(instId || iface || "").trim();
-    if (!targetId) {
-      return NextResponse.json({ error: "Missing radio instId" }, { status: 400 });
+    if (!/^DEV\.WIFI\.RD\d+$/.test(targetId)) {
+      return NextResponse.json({ error: "Invalid radio instId" }, { status: 400 });
     }
     state.commands.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -289,7 +294,11 @@ export async function POST(req: NextRequest) {
 
   if (action === "add_dhcp_static") {
     const cleanIp = String(ip || "").trim();
-    if (!upperMac || !/^\d{1,3}(\.\d{1,3}){3}$/.test(cleanIp)) {
+    const parts = cleanIp.split(".");
+    const validIp =
+      parts.length === 4 &&
+      parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+    if (!upperMac || !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(upperMac) || !validIp) {
       return NextResponse.json({ error: "Invalid IP or MAC address" }, { status: 400 });
     }
     state.commands.push({
@@ -344,14 +353,19 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "save_wifi_schedule" && schedule && typeof schedule === "object") {
+    const startVal = String(schedule.start || "23:00");
+    const endVal = String(schedule.end || "07:00");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(startVal) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(endVal)) {
+      return NextResponse.json({ error: "Invalid time format (HH:MM)" }, { status: 400 });
+    }
     const list = state.wifiSchedules || [];
     const id = String(schedule.id || `ws-${Date.now()}`);
     const entry = {
       id,
       ssidId: String(schedule.ssidId || "DEV.WIFI.AP1"),
       ssidName: String(schedule.ssidName || ""),
-      start: String(schedule.start || "23:00"),
-      end: String(schedule.end || "07:00"),
+      start: startVal,
+      end: endVal,
       days: Array.isArray(schedule.days) ? schedule.days : undefined,
       mode: schedule.mode === "on_during_window" ? ("on_during_window" as const) : ("off_during_window" as const),
       enabled: schedule.enabled !== false,
@@ -374,16 +388,21 @@ export async function POST(req: NextRequest) {
   if (action === "save_time_rule" && schedule && typeof schedule === "object") {
     const list = state.timeRules || [];
     const ruleMac = String(schedule.mac || upperMac || "").trim().toUpperCase();
-    if (!ruleMac) {
-      return NextResponse.json({ error: "Missing MAC for time rule" }, { status: 400 });
+    const startVal = String(schedule.start || "23:00");
+    const endVal = String(schedule.end || "07:00");
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(ruleMac)) {
+      return NextResponse.json({ error: "Invalid MAC for time rule" }, { status: 400 });
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(startVal) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(endVal)) {
+      return NextResponse.json({ error: "Invalid time format (HH:MM)" }, { status: 400 });
     }
     const id = String(schedule.id || `tr-${Date.now()}`);
     const entry = {
       id,
       mac: ruleMac,
       name: String(schedule.name || name || ruleMac),
-      start: String(schedule.start || "23:00"),
-      end: String(schedule.end || "07:00"),
+      start: startVal,
+      end: endVal,
       days: Array.isArray(schedule.days) ? schedule.days : undefined,
       enabled: schedule.enabled !== false,
     };

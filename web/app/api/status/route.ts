@@ -12,7 +12,15 @@ export async function GET(req: NextRequest) {
     });
   }
   const state = await readState();
-  return NextResponse.json(state, {
+  const safeState = {
+    ...state,
+    commands: (state.commands || []).map((c) => {
+      if (!c.keyPassphrase) return c;
+      const { keyPassphrase: _redacted, ...rest } = c;
+      return rest;
+    }),
+  };
+  return NextResponse.json(safeState, {
     headers: { "Cache-Control": "no-store, no-cache, must-revalidate" },
   });
 }
