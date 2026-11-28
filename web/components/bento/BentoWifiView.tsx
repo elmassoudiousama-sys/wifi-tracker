@@ -15,6 +15,7 @@ export function BentoWifiView() {
   const [editMaxUsers, setEditMaxUsers] = useState<number>(32);
 
   const [managedSsidId, setManagedSsidId] = useState<string | null>(null);
+  const [pendingWhitelistSsidId, setPendingWhitelistSsidId] = useState<string | null>(null);
   const [manualName, setManualName] = useState<string>("");
   const [manualMac, setManualMac] = useState<string>("");
   const [macError, setMacError] = useState<string>("");
@@ -482,15 +483,23 @@ export function BentoWifiView() {
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          if (rulesForSsid.length === 0) {
+                            setManagedSsidId(s.instId);
+                            setPendingWhitelistSsidId(s.instId);
+                            return;
+                          }
+                          setPendingWhitelistSsidId(null);
                           sendCommand("set_wlan_acl_policy", s.instId, s.essid || s.alias, s.instId, {
                             interface: s.instId,
                             aclPolicy: "Allow",
-                          })
-                        }
+                          });
+                        }}
                         className={`py-1 rounded-[8px] text-[10px] font-[800] transition-colors cursor-pointer ${
                           policy === "Allow"
                             ? "bg-[#22C55E] text-white"
+                            : pendingWhitelistSsidId === s.instId
+                            ? "bg-[#E5F8D0] text-[#2F6B0F] ring-1 ring-[#22C55E]"
                             : "text-[#6B6880] hover:bg-[#E5F8D0] hover:text-[#2F6B0F]"
                         }`}
                       >
@@ -556,21 +565,44 @@ export function BentoWifiView() {
                 </button>
               </div>
 
-              {/* Whitelist empty safety warning */}
-              {activeManagedSsid.aclPolicy === "Allow" && managedSsidRules.length === 0 && (
-                <div className="p-3 rounded-[14px] bg-[#FFF4D5] border border-[#E2B120] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px] font-[800] text-[#7A5900]">
+              {/* Whitelist Setup / Empty Safety Banner */}
+              {(pendingWhitelistSsidId === activeManagedSsid.instId ||
+                (activeManagedSsid.aclPolicy === "Allow" && managedSsidRules.length === 0)) && (
+                <div className="p-3.5 rounded-[14px] bg-[#FFF4D5] border border-[#E2B120] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-[12px] font-[800] text-[#7A5900]">
                   <span>
-                    ⚠️ القائمة البيضاء فارغة! أضف جهازك أولاً باش ما يتقطعش عليك هاد الويفي.
+                    {managedSsidRules.length === 0
+                      ? "🛡️ الخطوة 1: أضف الأجهزة المسموح لها بالاتصال أسفله أولاً (باش ما ينقطعش الويفي على حتى واحد)، عاد فعّل القائمة البيضاء!"
+                      : `✅ تمت إضافة ${managedSsidRules.length} جهاز! تقدر دابا تضيف أجهزة أخرى أو تضغط على تفعيل القائمة البيضاء.`}
                   </span>
-                  {wifiClients.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleAddAllWifiToWhitelist}
-                      className="bg-[#14121F] text-[#D7F25C] text-[11px] font-[800] px-3 py-1.5 rounded-[999px] cursor-pointer flex-shrink-0"
-                    >
-                      ➕ أضف جميع المتصلين الآن ({wifiClients.length})
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
+                    {wifiClients.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleAddAllWifiToWhitelist}
+                        className="bg-[#14121F] text-[#D7F25C] text-[11px] font-[800] px-3 py-1.5 rounded-[999px] cursor-pointer"
+                      >
+                        ➕ أضف المتصلين الآن ({wifiClients.length})
+                      </button>
+                    )}
+                    {managedSsidRules.length > 0 && activeManagedSsid.aclPolicy !== "Allow" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingWhitelistSsidId(null);
+                          sendCommand(
+                            "set_wlan_acl_policy",
+                            activeManagedSsid.instId,
+                            activeManagedSsid.essid || activeManagedSsid.alias,
+                            activeManagedSsid.instId,
+                            { interface: activeManagedSsid.instId, aclPolicy: "Allow" }
+                          );
+                        }}
+                        className="bg-[#22C55E] hover:bg-[#19a84d] text-white text-[11px] font-[900] px-3.5 py-1.5 rounded-[999px] cursor-pointer shadow-xs"
+                      >
+                        ✅ تفعيل القائمة البيضاء الآن
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

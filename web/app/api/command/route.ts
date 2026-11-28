@@ -177,6 +177,17 @@ export async function POST(req: NextRequest) {
     if (!targetIface || !validPolicy) {
       return NextResponse.json({ error: "Invalid SSID interface or aclPolicy" }, { status: 400 });
     }
+    if (validPolicy === "Allow") {
+      const hasRules = (state.wlanAclRules || []).some(
+        (r) => (r.interface || "DEV.WIFI.AP1") === targetIface
+      );
+      if (!hasRules) {
+        return NextResponse.json(
+          { error: "لا يمكن تفعيل القائمة البيضاء وهي فارغة! أضف الأجهزة المسموح لها أولاً." },
+          { status: 400 }
+        );
+      }
+    }
     state.commands.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       action,

@@ -284,6 +284,11 @@ export function useDashboardState() {
         else if (action === "reboot_router") showToast("تم إرسال أمر إعادة تشغيل الراوتر للهاتف ✓");
         else if (action === "run_diagnostics") showToast("جاري فحص جودة الاتصال والبينغ...");
         else if (action === "rescan_network") showToast("جاري فحص كابلات الشبكة وتحديث الأجهزة...");
+      } else {
+        try {
+          const errBody = await res.json();
+          if (errBody?.error) showToast(String(errBody.error));
+        } catch {}
       }
     } finally {
       setBusyMac(null);

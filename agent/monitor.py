@@ -346,6 +346,14 @@ def _execute_commands(
             iface = cmd.get("interface") or cmd.get("instId") or ""
             policy = str(cmd.get("aclPolicy") or "Disabled")
             if iface and policy in ("Disabled", "Ban", "Allow"):
+                if policy == "Allow":
+                    iface_rules = [
+                        r for r in client.get_wlan_acl_rules()
+                        if (r.get("Interface") or "DEV.WIFI.AP1") == iface
+                    ]
+                    if not iface_rules:
+                        print(f"[CMD Guard] Refusing to enable empty Whitelist on {iface}; add devices first.")
+                        continue
                 print(f"[CMD] Setting WLAN ACL policy {iface} -> {policy}...")
                 res_xml = client.set_wlan_acl_policy(iface, policy)
                 print(f"[CMD] ACL policy result: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:160]}")
