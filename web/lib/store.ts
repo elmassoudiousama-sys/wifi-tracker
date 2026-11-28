@@ -144,6 +144,7 @@ export type CommandAction =
   | "auto_track_ban"
   | "unban_identity"
   | "set_ssid_config"
+  | "set_wlan_acl_policy"
   | "set_port_mirror";
 
 export interface PendingCommand {
@@ -156,6 +157,10 @@ export interface PendingCommand {
   enable?: boolean;
   isolation?: boolean;
   hidden?: boolean;
+  essid?: string;
+  maxUsers?: number;
+  aclPolicy?: "Disabled" | "Ban" | "Allow";
+  preservePolicy?: boolean;
   mirrorSrc?: string;
   mirrorDest?: string;
   createdAt: string;
@@ -256,6 +261,7 @@ export interface WlanSsidConfig {
   isolation: boolean;
   hidden: boolean;
   maxUsers: number;
+  aclPolicy?: "Disabled" | "Ban" | "Allow";
   authMode?: string;
   encryptType?: string;
 }

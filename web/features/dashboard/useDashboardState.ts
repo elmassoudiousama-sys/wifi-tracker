@@ -234,6 +234,10 @@ export function useDashboardState() {
       enable?: boolean;
       isolation?: boolean;
       hidden?: boolean;
+      essid?: string;
+      maxUsers?: number;
+      aclPolicy?: "Disabled" | "Ban" | "Allow";
+      preservePolicy?: boolean;
       mirrorSrc?: string;
       mirrorDest?: string;
     }
@@ -267,6 +271,15 @@ export function useDashboardState() {
         else if (action === "auto_track_ban") showToast(`تم طرد ${name} وتفعيل التتبع التلقائي ⚡`);
         else if (action === "unban_identity") showToast(`تم إلغاء الحظر الدائم لـ ${name}`);
         else if (action === "set_ssid_config") showToast(`تم إرسال تعديل شبكة ${name}`);
+        else if (action === "set_wlan_acl_policy") {
+          const modeTxt =
+            extra?.aclPolicy === "Allow"
+              ? "القائمة البيضاء (Whitelist)"
+              : extra?.aclPolicy === "Ban"
+              ? "القائمة السوداء (Blacklist)"
+              : "مفتوح بدون تصفية";
+          showToast(`تم تغيير وضع ${name} إلى ${modeTxt} ✓`);
+        }
         else if (action === "set_port_mirror") showToast("تم إرسال إعداد Port Mirroring للراوتر ✓");
         else if (action === "reboot_router") showToast("تم إرسال أمر إعادة تشغيل الراوتر للهاتف ✓");
         else if (action === "run_diagnostics") showToast("جاري فحص جودة الاتصال والبينغ...");

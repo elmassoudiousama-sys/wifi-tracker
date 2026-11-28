@@ -162,16 +162,33 @@ def _execute_commands(
             executed_any = True
         elif action == "wifi_acl_block" and mac:
             iface = cmd.get("interface") or "DEV.WIFI.AP1"
-            print(f"[CMD] Adding Wi-Fi L2 ACL block for {name} ({mac}) on {iface}...")
-            res_xml = client.block_wlan_mac(name, mac, interface=iface)
+            cur_pol = "Disabled"
+            try:
+                for p in client.get_wlan_acl_policy():
+                    if p.get("_InstID") == iface:
+                        cur_pol = p.get("ACLPolicy", "Disabled")
+                        break
+            except Exception:
+                pass
+            print(f"[CMD] Adding Wi-Fi L2 ACL rule ({cur_pol}) for {name} ({mac}) on {iface}...")
+            res_xml = client.block_wlan_mac(
+                name,
+                mac,
+                interface=iface,
+                preserve_policy=bool(cmd.get("preservePolicy")),
+            )
             print(f"[CMD] Wi-Fi ACL result: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:160]}")
-            _IDENTITY_ENGINE.register_ban(mac, "wifi_acl", name=name, interface=iface)
+            if cur_pol != "Allow":
+                _IDENTITY_ENGINE.register_ban(mac, "wifi_acl", name=name, interface=iface)
             executed_any = True
         elif action == "auto_track_ban" and mac:
             iface = cmd.get("interface") or "DEV.WIFI.AP1"
             print(f"[CMD] Auto-Track Ban (L2 ACL + Firewall + DNA) for {name} ({mac}) on {iface}...")
             try:
-                existing_acl = [r for r in client.get_wlan_acl_rules() if norm_mac(r.get("MACAddress", "")) == mac]
+                existing_acl = [
+                    r for r in client.get_wlan_acl_rules()
+                    if norm_mac(r.get("MACAddress", "")) == mac and (r.get("Interface") or "DEV.WIFI.AP1") == iface
+                ]
                 if not existing_acl:
                     res_acl = client.block_wlan_mac(name, mac, interface=iface)
                     print(f"[CMD] Auto-Track ACL result: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_acl else res_acl[:160]}")
@@ -189,12 +206,14 @@ def _execute_commands(
             executed_any = True
         elif action == "wifi_acl_unblock":
             inst_id = cmd.get("instId", "")
+            target_iface = cmd.get("interface", "")
             if (not inst_id or inst_id == "pending") and mac:
                 try:
                     for rule in client.get_wlan_acl_rules():
                         if norm_mac(rule.get("MACAddress", "")) == mac:
-                            inst_id = rule.get("_InstID", "")
-                            break
+                            if not target_iface or rule.get("Interface") == target_iface:
+                                inst_id = rule.get("_InstID", "")
+                                break
                 except Exception:
                     pass
             if inst_id and inst_id != "pending":
@@ -233,8 +252,18 @@ def _execute_commands(
                     enable=cmd.get("enable"),
                     isolation=cmd.get("isolation"),
                     hidden=cmd.get("hidden"),
+                    essid=cmd.get("essid"),
+                    max_users=cmd.get("maxUsers"),
                 )
                 print(f"[CMD] SSID update result: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:160]}")
+                executed_any = True
+        elif action == "set_wlan_acl_policy":
+            iface = cmd.get("interface") or cmd.get("instId") or ""
+            policy = str(cmd.get("aclPolicy") or "Disabled")
+            if iface and policy in ("Disabled", "Ban", "Allow"):
+                print(f"[CMD] Setting WLAN ACL policy {iface} -> {policy}...")
+                res_xml = client.set_wlan_acl_policy(iface, policy)
+                print(f"[CMD] ACL policy result: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:160]}")
                 executed_any = True
         elif action == "set_port_mirror":
             en = bool(cmd.get("enable", False))
@@ -249,11 +278,26 @@ def _execute_commands(
     return executed_any
 
 
+def _fetch_wlan_ssids_with_policy(client: ZTEF680Client) -> List[Dict[str, Any]]:
+    ssids = client.get_wlan_ssids()
+    policies: Dict[str, str] = {}
+    try:
+        for p in client.get_wlan_acl_policy():
+            iid = p.get("_InstID", "")
+            if iid:
+                policies[iid] = p.get("ACLPolicy", "Disabled")
+    except Exception:
+        pass
+    for s in ssids:
+        s["aclPolicy"] = policies.get(s.get("instId", ""), "Disabled")
+    return ssids
+
+
 def _refresh_payload_after_commands(
     payload: Dict[str, Any],
     client: ZTEF680Client,
 ) -> None:
-    global _LAST_WLAN_ACL
+    global _LAST_WLAN_ACL, _LAST_WLAN_SSIDS
     new_filters = client.get_mac_filters()
     new_blk_macs = {norm_mac(r.get("SrcMacAddr", "")): r for r in new_filters if r.get("SrcMacAddr")}
     payload["blockedRules"] = [
@@ -272,6 +316,12 @@ def _refresh_payload_after_commands(
             }
             for r in acl_rows if r.get("MACAddress")
         ]
+    except Exception:
+        pass
+    try:
+        ssids_with_policy = _fetch_wlan_ssids_with_policy(client)
+        _LAST_WLAN_SSIDS = ssids_with_policy
+        payload["wlanSsids"] = ssids_with_policy
     except Exception:
         pass
     payload["bannedIdentities"] = list(_IDENTITY_ENGINE.banned.values())
@@ -465,7 +515,7 @@ def run_once(
         except Exception:
             pass
         try:
-            _LAST_WLAN_SSIDS = client.get_wlan_ssids()
+            _LAST_WLAN_SSIDS = _fetch_wlan_ssids_with_policy(client)
         except Exception:
             pass
         try:
@@ -739,9 +789,11 @@ def run_once(
             {"instId": r.get("_InstID", ""), "name": r.get("Name", ""), "mac": norm_mac(r.get("SrcMacAddr", ""))}
             for r in mac_filters if r.get("SrcMacAddr")
         ]
+        policy_by_iface = {s.get("instId", ""): s.get("aclPolicy", "Disabled") for s in wlan_ssids}
         cur_acl_rules = [
             {"instId": r.get("_InstID", ""), "name": r.get("Name", ""), "mac": norm_mac(r.get("MACAddress", "")), "interface": r.get("Interface", "DEV.WIFI.AP1")}
-            for r in wlan_acl_raw if r.get("MACAddress")
+            for r in wlan_acl_raw
+            if r.get("MACAddress") and policy_by_iface.get(r.get("Interface", "DEV.WIFI.AP1"), "Ban") != "Allow"
         ]
         _IDENTITY_ENGINE.sync_existing_bans(
             cur_blocked_rules,

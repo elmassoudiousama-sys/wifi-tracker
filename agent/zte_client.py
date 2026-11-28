@@ -412,21 +412,26 @@ class ZTEF680Client:
                 results.append(item)
         return results
 
+    def set_wlan_acl_policy(self, interface: str, policy: str) -> str:
+        """Set per-SSID WLAN MAC filter mode ('Disabled', 'Ban', or 'Allow')."""
+        if policy not in ("Disabled", "Ban", "Allow"):
+            raise ValueError(f"Unsupported ACLPolicy: {policy}")
+        rows = self.get_wlan_acl_policy()
+        params: Dict[str, Any] = {"IF_ACTION": "Apply", "_InstNum": str(len(rows))}
+        for idx, row in enumerate(rows):
+            iid = row.get("_InstID", "")
+            params[f"_InstID_{idx}"] = iid
+            params[f"ACLPolicy_{idx}"] = policy if iid == interface else row.get("ACLPolicy", "Disabled")
+        return self._post_signed("wlan_macfilteraclpolicy_lua.lua", params, view_tag="wlanAdvanced")
+
     def ensure_wlan_acl_ban(self, interface: str = "DEV.WIFI.AP1") -> None:
-        """Ensure WLAN ACL policy for target interface is set to Ban (Blacklist)."""
+        """Enable Blacklist ('Ban') only if the target SSID currently has filtering Disabled."""
         try:
             policies = self.get_wlan_acl_policy()
             for p in policies:
-                if p.get("_InstID") == interface and p.get("ACLPolicy") != "Ban":
-                    self._post_signed(
-                        "wlan_macfilteraclpolicy_lua.lua",
-                        {
-                            "IF_ACTION": "Apply",
-                            "_InstID": interface,
-                            "ACLPolicy": "Ban",
-                        },
-                        view_tag="wlanAdvanced",
-                    )
+                if p.get("_InstID") == interface:
+                    if p.get("ACLPolicy") == "Disabled":
+                        self.set_wlan_acl_policy(interface, "Ban")
                     break
         except Exception:
             pass
@@ -439,31 +444,40 @@ class ZTEF680Client:
             view_tag="rebootAndReset",
         )
 
-    def block_wlan_mac(self, name: str, mac: str, interface: str = "DEV.WIFI.AP1") -> str:
-        """Add a MAC address to WLAN L2 ACL (Ban list), retrying with MAC suffix on duplicate name."""
-        self.ensure_wlan_acl_ban(interface)
+    def block_wlan_mac(
+        self,
+        name: str,
+        mac: str,
+        interface: str = "DEV.WIFI.AP1",
+        preserve_policy: bool = False,
+    ) -> str:
+        """Add a MAC address to a specific SSID's WLAN L2 ACL (Ban or Allow list)."""
+        if not preserve_policy:
+            self.ensure_wlan_acl_ban(interface)
         clean_mac = mac.lower().strip()
         suffix = clean_mac.replace(":", "")[-4:]
-        base_name = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:24] or "WifiBlocked"
+        iface_tag = interface.split(".")[-1] or "AP"
+        base_name = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:20] or "WifiRule"
+        first_name = f"{base_name[:18]}_{iface_tag}" if iface_tag != "AP1" else base_name
         res = self._post_signed(
             "wlan_macfilterrule_lua.lua",
             {
                 "IF_ACTION": "Apply",
                 "_InstID": "-1",
-                "Name": base_name,
+                "Name": first_name[:24],
                 "MACAddress": clean_mac,
                 "Interface": interface,
             },
             view_tag="wlanAdvanced",
         )
         if "<IF_ERRORSTR>SUCC</IF_ERRORSTR>" not in res and suffix:
-            uniq_name = f"{base_name[:19]}_{suffix}"
+            uniq_name = f"{base_name[:13]}_{iface_tag}_{suffix}"
             res = self._post_signed(
                 "wlan_macfilterrule_lua.lua",
                 {
                     "IF_ACTION": "Apply",
                     "_InstID": "-1",
-                    "Name": uniq_name,
+                    "Name": uniq_name[:24],
                     "MACAddress": clean_mac,
                     "Interface": interface,
                 },
@@ -510,8 +524,10 @@ class ZTEF680Client:
         enable: Optional[bool] = None,
         isolation: Optional[bool] = None,
         hidden: Optional[bool] = None,
+        essid: Optional[str] = None,
+        max_users: Optional[int] = None,
     ) -> str:
-        """Update SSID Enable, VapIsolationEnable, or ESSIDHideEnable on ZTE F680."""
+        """Update SSID Enable, Isolation, Hidden, ESSID, or MaxUserNum on ZTE F680."""
         params: Dict[str, Any] = {
             "IF_ACTION": "Apply",
             "_InstID": inst_id,
@@ -522,6 +538,11 @@ class ZTEF680Client:
             params["VapIsolationEnable"] = "1" if isolation else "0"
         if hidden is not None:
             params["ESSIDHideEnable"] = "1" if hidden else "0"
+        if essid is not None and str(essid).strip():
+            params["ESSID"] = str(essid).strip()[:32]
+        if max_users is not None:
+            clamped = max(1, min(64, int(max_users)))
+            params["MaxUserNum"] = str(clamped)
         return self._post_signed("wlan_wlansssidconf_lua.lua", params, view_tag="wlanBasic")
 
     def set_port_mirror(

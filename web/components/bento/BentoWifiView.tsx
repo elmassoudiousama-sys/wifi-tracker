@@ -1,13 +1,24 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { useDashboard } from "@/features/dashboard/DashboardContext";
-import { WifiClient } from "@/lib/store";
+import type { WlanSsidConfig } from "@/lib/store";
+
+type SsidFilter = "all" | "2.4G" | "5G" | "active";
 
 export function BentoWifiView() {
   const { state, wifiClients, blockedRules, sendCommand, setInspectItem, busyMac } = useDashboard();
 
-  // Stats calculation
+  const [ssidFilter, setSsidFilter] = useState<SsidFilter>("all");
+  const [editingSsidId, setEditingSsidId] = useState<string | null>(null);
+  const [editEssid, setEditEssid] = useState<string>("");
+  const [editMaxUsers, setEditMaxUsers] = useState<number>(32);
+
+  const [managedSsidId, setManagedSsidId] = useState<string | null>(null);
+  const [manualName, setManualName] = useState<string>("");
+  const [manualMac, setManualMac] = useState<string>("");
+  const [macError, setMacError] = useState<string>("");
+
   const totalWifi = wifiClients.length;
   const band5G = useMemo(
     () => wifiClients.filter((w) => (w.band || w.port || "").includes("5G")).length,
@@ -25,13 +36,79 @@ export function BentoWifiView() {
   const wlanSsids = state?.wlanSsids || [];
   const wlanAclRules = state?.wlanAclRules || [];
   const bannedIdentities = state?.bannedIdentities || [];
-  const aclByMac = useMemo(() => {
+
+  const ssidById = useMemo(() => {
+    const map = new Map<string, WlanSsidConfig>();
+    for (const s of wlanSsids) map.set(s.instId, s);
+    return map;
+  }, [wlanSsids]);
+
+  const aclByMacAndIface = useMemo(() => {
     const map = new Map<string, string>();
     for (const r of wlanAclRules) {
-      if (r.mac) map.set(r.mac.toUpperCase(), r.instId);
+      if (r.mac) {
+        const iface = r.interface || "DEV.WIFI.AP1";
+        map.set(`${r.mac.toUpperCase()}|${iface}`, r.instId);
+      }
     }
     return map;
   }, [wlanAclRules]);
+
+  const filteredSsids = useMemo(() => {
+    return wlanSsids.filter((s) => {
+      if (ssidFilter === "2.4G") return (s.band || "").includes("2.4");
+      if (ssidFilter === "5G") return (s.band || "").includes("5G");
+      if (ssidFilter === "active") return s.enable;
+      return true;
+    });
+  }, [wlanSsids, ssidFilter]);
+
+  const activeManagedSsid = useMemo(() => {
+    if (!managedSsidId) return null;
+    return wlanSsids.find((s) => s.instId === managedSsidId) || null;
+  }, [managedSsidId, wlanSsids]);
+
+  const managedSsidRules = useMemo(() => {
+    if (!activeManagedSsid) return [];
+    return wlanAclRules.filter((r) => (r.interface || "DEV.WIFI.AP1") === activeManagedSsid.instId);
+  }, [activeManagedSsid, wlanAclRules]);
+
+  // Split router ACL rules between Blacklist/Ban rules and Whitelist/Allow rules
+  const banAclRules = useMemo(() => {
+    return wlanAclRules.filter((r) => {
+      const s = ssidById.get(r.interface || "DEV.WIFI.AP1");
+      return (s?.aclPolicy || "Ban") !== "Allow";
+    });
+  }, [wlanAclRules, ssidById]);
+
+  const knownPoolForAdd = useMemo(() => {
+    const existingMacs = new Set(managedSsidRules.map((r) => r.mac.toUpperCase()));
+    const pool: Array<{ mac: string; name: string; sub: string }> = [];
+    const seen = new Set<string>();
+    for (const w of wifiClients) {
+      const m = w.mac.toUpperCase();
+      if (!existingMacs.has(m) && !seen.has(m)) {
+        seen.add(m);
+        pool.push({
+          mac: m,
+          name: w.friendlyName || w.hostname || w.vendor || m,
+          sub: `${w.ip || "Wi-Fi"} · ${w.ssidName || w.port || "Wi-Fi"}`,
+        });
+      }
+    }
+    for (const d of state?.devices || []) {
+      const m = d.mac.toUpperCase();
+      if (!existingMacs.has(m) && !seen.has(m)) {
+        seen.add(m);
+        pool.push({
+          mac: m,
+          name: d.name || d.hostname || m,
+          sub: `${d.ip || "-"} · ${d.port || "LAN"}`,
+        });
+      }
+    }
+    return pool;
+  }, [managedSsidRules, wifiClients, state?.devices]);
 
   const formatRate = (raw?: string) => {
     if (!raw) return "-";
@@ -40,11 +117,66 @@ export function BentoWifiView() {
     return num >= 1000 ? `${Math.round(num / 1000)}M` : `${num}K`;
   };
 
+  const openSsidEdit = (s: WlanSsidConfig) => {
+    if (editingSsidId === s.instId) {
+      setEditingSsidId(null);
+      return;
+    }
+    setEditingSsidId(s.instId);
+    setEditEssid(s.essid || s.alias);
+    setEditMaxUsers(s.maxUsers || 32);
+  };
+
+  const handleSaveSsidEdit = async (s: WlanSsidConfig) => {
+    const cleanName = editEssid.trim();
+    if (!cleanName) return;
+    await sendCommand("set_ssid_config", s.instId, cleanName, s.instId, {
+      essid: cleanName,
+      maxUsers: editMaxUsers,
+    });
+    setEditingSsidId(null);
+  };
+
+  const handleAddManualAcl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeManagedSsid) return;
+    const cleanMac = manualMac.trim().toUpperCase().replace(/-/g, ":");
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleanMac)) {
+      setMacError("صيغة الـ MAC غير صحيحة (مثال: AA:BB:CC:DD:EE:FF)");
+      return;
+    }
+    setMacError("");
+    const label = manualName.trim() || `Device_${cleanMac.slice(-5).replace(":", "")}`;
+    await sendCommand("wifi_acl_block", cleanMac, label, undefined, {
+      interface: activeManagedSsid.instId,
+      preservePolicy: true,
+    });
+    setManualName("");
+    setManualMac("");
+  };
+
+  const handleAddAllWifiToWhitelist = async () => {
+    if (!activeManagedSsid) return;
+    const existingMacs = new Set(managedSsidRules.map((r) => r.mac.toUpperCase()));
+    const targets = wifiClients.filter((w) => !existingMacs.has(w.mac.toUpperCase()));
+    for (const w of targets) {
+      await sendCommand(
+        "wifi_acl_block",
+        w.mac.toUpperCase(),
+        w.friendlyName || w.hostname || "MyDevice",
+        undefined,
+        {
+          interface: activeManagedSsid.instId,
+          preservePolicy: true,
+        }
+      );
+    }
+  };
+
   return (
     <div className="flex flex-col gap-5">
       {/* 1. Top Bento KPI Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-[22px]">
-        {/* Total Wifi Card */}
         <div className="bento-card bg-[#5B3DF5] text-white flex flex-col justify-between">
           <span className="text-[14px] font-[700] text-white/80">أجهزة الويفي النشطة</span>
           <div className="my-2">
@@ -57,7 +189,6 @@ export function BentoWifiView() {
           </p>
         </div>
 
-        {/* 5GHz vs 2.4GHz Card */}
         <div className="bento-card bg-[#D7F25C] text-[#14121F] flex flex-col justify-between">
           <span className="text-[14px] font-[800]">توزيع الترددات (Bands)</span>
           <div className="flex items-baseline gap-4 my-2">
@@ -76,7 +207,6 @@ export function BentoWifiView() {
           </p>
         </div>
 
-        {/* Signal Quality Card */}
         <div className="bento-card bg-white text-[#14121F] flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="text-[14px] font-[800]">جودة الإشارة اللاسلكية</span>
@@ -87,7 +217,13 @@ export function BentoWifiView() {
                   : "bg-[#E5F8D0] text-[#2F6B0F]"
               }`}
             >
-              {avgRssi === null ? "بانتظار القياس" : avgRssi >= -65 ? "تغطية ممتازة" : avgRssi >= -75 ? "تغطية متوسطة" : "إشارة ضعيفة"}
+              {avgRssi === null
+                ? "بانتظار القياس"
+                : avgRssi >= -65
+                ? "تغطية ممتازة"
+                : avgRssi >= -75
+                ? "تغطية متوسطة"
+                : "إشارة ضعيفة"}
             </span>
           </div>
           <div className="my-2">
@@ -102,73 +238,477 @@ export function BentoWifiView() {
         </div>
       </div>
 
-      {/* 1.5 SSIDs & Isolation Controls */}
+      {/* 1.5 SSIDs Broadcast, Security & Per-SSID Blacklist / Whitelist Controls */}
       {wlanSsids.length > 0 && (
-        <div className="bento-card bg-white text-[#14121F]">
-          <div className="flex items-center justify-between mb-3">
+        <div className="bento-card bg-white text-[#14121F] flex flex-col gap-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
-              <h2 className="text-[18px] font-[900]">إدارة شبكات الويفي والعزل (SSIDs & Isolation)</h2>
+              <h2 className="text-[18px] font-[900]">
+                التحكم في إطلاق الويفي والقائمة البيضاء / السوداء لكل شبكة
+              </h2>
               <p className="text-[12px] font-[600] text-[#6B6880]">
-                تشغيل/إيقاف الشبكات (2.4GHz و 5GHz) وتفعيل عزل الأجهزة (Client Isolation)
+                تشغيل/إطفاء، إخفاء الاسم، العزل، وتحديد وضع القائمة البيضاء (Whitelist) أو السوداء (Blacklist) لكل شبكة بوحدها
               </p>
             </div>
-            <span className="bg-[#F6F6FA] text-[#14121F] text-[12px] font-[800] px-3 py-1 rounded-[999px] ltr-num">
-              {wlanSsids.filter((s) => s.enable).length}/{wlanSsids.length} نشط
-            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="bg-[#F6F6FA] p-1 rounded-[999px] flex items-center gap-1 border border-[#EEF0F5]">
+                {(
+                  [
+                    { id: "all", label: `الكل (${wlanSsids.length})` },
+                    { id: "active", label: `الشغالين (${wlanSsids.filter((s) => s.enable).length})` },
+                    { id: "2.4G", label: "2.4GHz" },
+                    { id: "5G", label: "5GHz" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSsidFilter(tab.id)}
+                    className={`px-3 py-1 rounded-[999px] text-[11px] font-[800] transition-colors cursor-pointer ${
+                      ssidFilter === tab.id
+                        ? "bg-[#14121F] text-white"
+                        : "text-[#6B6880] hover:text-[#14121F]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-            {wlanSsids.map((s) => (
-              <div
-                key={s.instId}
-                className={`p-3.5 rounded-[18px] border transition-colors ${
-                  s.enable ? "bg-[#F6F6FA] border-[#5B3DF5]/30" : "bg-[#FAFAFC] border-[#EEF0F5] opacity-75"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <span className="font-[900] text-[14px] truncate">{s.essid || s.alias}</span>
-                  <span className="bg-white text-[#5B3DF5] text-[10px] font-[900] px-2 py-0.5 rounded-[999px] ltr-num">
-                    {s.band || s.alias}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+            {filteredSsids.map((s) => {
+              const policy = s.aclPolicy || "Disabled";
+              const rulesForSsid = wlanAclRules.filter(
+                (r) => (r.interface || "DEV.WIFI.AP1") === s.instId
+              );
+              const connectedOnSsid = wifiClients.filter((w) => w.port === s.instId).length;
+              const isManaging = managedSsidId === s.instId;
+              const isEditing = editingSsidId === s.instId;
+
+              return (
+                <div
+                  key={s.instId}
+                  className={`p-3.5 rounded-[20px] border transition-all flex flex-col justify-between gap-3 ${
+                    isManaging
+                      ? "bg-[#F4F2FF] border-[#5B3DF5] ring-2 ring-[#5B3DF5]/15"
+                      : s.enable
+                      ? "bg-[#F6F6FA] border-[#5B3DF5]/25"
+                      : "bg-[#FAFAFC] border-[#EEF0F5]"
+                  }`}
+                >
+                  <div>
+                    {/* Title + Band */}
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="font-[900] text-[14.5px] text-[#14121F] truncate">
+                        {s.essid || s.alias}
+                      </span>
+                      <span
+                        className={`text-[10px] font-[900] px-2 py-0.5 rounded-[999px] ltr-num flex-shrink-0 ${
+                          (s.band || "").includes("5G")
+                            ? "bg-[#5B3DF5] text-white"
+                            : "bg-white text-[#5B3DF5] border border-[#E2E0EE]"
+                        }`}
+                      >
+                        {s.band || s.alias}
+                      </span>
+                    </div>
+
+                    {/* Meta */}
+                    <div className="flex items-center justify-between text-[11px] font-[600] text-[#6B6880] mb-2.5 ltr-num">
+                      <span>
+                        {s.alias} · متصل {connectedOnSsid}/{s.maxUsers}
+                      </span>
+                      <span>{s.hidden ? "مخفي 🙈" : "ظاهر 👁"}</span>
+                    </div>
+
+                    {/* Broadcast Quick Toggles */}
+                    <div className="flex items-center gap-1.5 flex-wrap mb-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendCommand("set_ssid_config", s.instId, s.essid || s.alias, s.instId, {
+                            enable: !s.enable,
+                          })
+                        }
+                        className={`text-[11px] font-[800] px-2.5 py-1 rounded-[999px] transition-colors cursor-pointer ${
+                          s.enable
+                            ? "bg-[#E5F8D0] text-[#2F6B0F] hover:bg-[#d5f3b6]"
+                            : "bg-[#14121F] text-white hover:bg-[#2A2740]"
+                        }`}
+                      >
+                        {s.enable ? "شغال ✓" : "مطفي"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendCommand("set_ssid_config", s.instId, s.essid || s.alias, s.instId, {
+                            hidden: !s.hidden,
+                          })
+                        }
+                        className={`text-[11px] font-[800] px-2.5 py-1 rounded-[999px] transition-colors cursor-pointer ${
+                          s.hidden
+                            ? "bg-[#14121F] text-[#D7F25C]"
+                            : "bg-white text-[#6B6880] border border-[#E2E0EE] hover:text-[#14121F]"
+                        }`}
+                        title="إخفاء أو إظهار اسم الويفي"
+                      >
+                        {s.hidden ? "مخفي 🙈" : "إخفاء"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendCommand("set_ssid_config", s.instId, s.essid || s.alias, s.instId, {
+                            isolation: !s.isolation,
+                          })
+                        }
+                        className={`text-[11px] font-[800] px-2.5 py-1 rounded-[999px] transition-colors cursor-pointer ${
+                          s.isolation
+                            ? "bg-[#5B3DF5] text-white"
+                            : "bg-white text-[#6B6880] border border-[#E2E0EE] hover:text-[#14121F]"
+                        }`}
+                        title="منع الأجهزة المتصلة من رؤية بعضها البعض"
+                      >
+                        {s.isolation ? "معزول 🔒" : "عزل"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openSsidEdit(s)}
+                        className={`text-[11px] font-[800] px-2.5 py-1 rounded-[999px] transition-colors cursor-pointer ${
+                          isEditing
+                            ? "bg-[#5B3DF5] text-white"
+                            : "bg-white text-[#6B6880] border border-[#E2E0EE] hover:text-[#14121F]"
+                        }`}
+                        title="تعديل الاسم والحد الأقصى للأجهزة"
+                      >
+                        ⚙️ تعديل
+                      </button>
+                    </div>
+
+                    {/* Inline Edit ESSID & MaxUsers */}
+                    {isEditing && (
+                      <div className="mb-3 p-2.5 rounded-[14px] bg-white border border-[#E2E0EE] flex flex-col gap-2">
+                        <input
+                          type="text"
+                          value={editEssid}
+                          onChange={(e) => setEditEssid(e.target.value)}
+                          placeholder="اسم الشبكة (SSID)..."
+                          maxLength={32}
+                          className="w-full h-8 px-2.5 rounded-[10px] bg-[#F6F6FA] border border-[#E2E0EE] text-[12px] font-[700] outline-none focus:border-[#5B3DF5]"
+                        />
+                        <div className="flex items-center gap-2">
+                          <label className="text-[11px] font-[700] text-[#6B6880] whitespace-nowrap">
+                            أقصى عدد:
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={64}
+                            value={editMaxUsers}
+                            onChange={(e) =>
+                              setEditMaxUsers(Math.max(1, Math.min(64, Number(e.target.value) || 1)))
+                            }
+                            className="w-16 h-8 px-2 rounded-[10px] bg-[#F6F6FA] border border-[#E2E0EE] text-[12px] font-[800] ltr-num outline-none focus:border-[#5B3DF5]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveSsidEdit(s)}
+                            className="mr-auto bg-[#5B3DF5] hover:bg-[#492ed4] text-white text-[11px] font-[800] px-3 h-8 rounded-[10px] cursor-pointer"
+                          >
+                            حفظ
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Per-SSID Filter Mode (Disabled / Blacklist / Whitelist) */}
+                  <div className="pt-2.5 border-t border-[#E6E4F0] flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10.5px] font-[800] text-[#6B6880]">وضع التصفية:</span>
+                      <span
+                        className={`text-[10px] font-[900] px-2 py-0.5 rounded-[999px] ${
+                          policy === "Allow"
+                            ? "bg-[#E5F8D0] text-[#2F6B0F]"
+                            : policy === "Ban"
+                            ? "bg-[#FFF1EA] text-[#FF7A45]"
+                            : "bg-white text-[#6B6880] border border-[#E2E0EE]"
+                        }`}
+                      >
+                        {policy === "Allow"
+                          ? "✅ قائمة بيضاء"
+                          : policy === "Ban"
+                          ? "🚫 قائمة سوداء"
+                          : "🔓 مفتوح"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1 bg-white p-1 rounded-[12px] border border-[#E2E0EE]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendCommand("set_wlan_acl_policy", s.instId, s.essid || s.alias, s.instId, {
+                            interface: s.instId,
+                            aclPolicy: "Disabled",
+                          })
+                        }
+                        className={`py-1 rounded-[8px] text-[10px] font-[800] transition-colors cursor-pointer ${
+                          policy === "Disabled"
+                            ? "bg-[#14121F] text-white"
+                            : "text-[#6B6880] hover:bg-[#F6F6FA]"
+                        }`}
+                      >
+                        مفتوح
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendCommand("set_wlan_acl_policy", s.instId, s.essid || s.alias, s.instId, {
+                            interface: s.instId,
+                            aclPolicy: "Ban",
+                          })
+                        }
+                        className={`py-1 rounded-[8px] text-[10px] font-[800] transition-colors cursor-pointer ${
+                          policy === "Ban"
+                            ? "bg-[#FF7A45] text-white"
+                            : "text-[#6B6880] hover:bg-[#FFF1EA] hover:text-[#FF7A45]"
+                        }`}
+                      >
+                        سوداء
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendCommand("set_wlan_acl_policy", s.instId, s.essid || s.alias, s.instId, {
+                            interface: s.instId,
+                            aclPolicy: "Allow",
+                          })
+                        }
+                        className={`py-1 rounded-[8px] text-[10px] font-[800] transition-colors cursor-pointer ${
+                          policy === "Allow"
+                            ? "bg-[#22C55E] text-white"
+                            : "text-[#6B6880] hover:bg-[#E5F8D0] hover:text-[#2F6B0F]"
+                        }`}
+                      >
+                        بيضاء
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setManagedSsidId(isManaging ? null : s.instId)}
+                      className={`w-full py-1.5 rounded-[12px] text-[11px] font-[800] transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                        isManaging
+                          ? "bg-[#5B3DF5] text-white"
+                          : "bg-white text-[#14121F] border border-[#E2E0EE] hover:border-[#5B3DF5]"
+                      }`}
+                    >
+                      <span>{isManaging ? "إخفاء القائمة ▲" : "إدارة القائمة"}</span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded-full text-[10px] ltr-num ${
+                          isManaging ? "bg-white/20 text-white" : "bg-[#F6F6FA] text-[#5B3DF5]"
+                        }`}
+                      >
+                        {rulesForSsid.length}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Per-SSID Whitelist / Blacklist Management Drawer */}
+          {activeManagedSsid && (
+            <div className="mt-1 p-4 rounded-[20px] bg-[#F8F8FC] border-2 border-[#5B3DF5]/30 flex flex-col gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#E6E4F0]">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-[16px] font-[900] text-[#14121F]">
+                      {activeManagedSsid.aclPolicy === "Allow"
+                        ? `✅ القائمة البيضاء (Whitelist) لـ ${activeManagedSsid.essid || activeManagedSsid.alias}`
+                        : activeManagedSsid.aclPolicy === "Ban"
+                        ? `🚫 القائمة السوداء (Blacklist) لـ ${activeManagedSsid.essid || activeManagedSsid.alias}`
+                        : `🔓 قائمة التصفية لـ ${activeManagedSsid.essid || activeManagedSsid.alias} (متوقفة حالياً)`}
+                    </h3>
+                    <span className="bg-white text-[#5B3DF5] text-[11px] font-[800] px-2.5 py-0.5 rounded-[999px] border border-[#E2E0EE] ltr-num">
+                      {activeManagedSsid.instId} · {activeManagedSsid.band}
+                    </span>
+                  </div>
+                  <p className="text-[12px] font-[600] text-[#6B6880] mt-0.5">
+                    {activeManagedSsid.aclPolicy === "Allow"
+                      ? "غير هاد الأجهزة المسجلة هنا فقط هي اللي تقدر تتصل بهاد الويفي."
+                      : activeManagedSsid.aclPolicy === "Ban"
+                      ? "هاد الأجهزة المسجلة هنا ممنوعة من الاتصال بهاد الويفي."
+                      : "القائمة محفوظة ولكن التصفية مطفية — بدّل الوضع لـ «سوداء» أو «بيضاء» باش تتفعل."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setManagedSsidId(null)}
+                  className="self-start bg-white hover:bg-[#EEF0F5] text-[#14121F] text-[11px] font-[800] px-3 py-1.5 rounded-[999px] border border-[#E2E0EE] cursor-pointer"
+                >
+                  إغلاق ✕
+                </button>
+              </div>
+
+              {/* Whitelist empty safety warning */}
+              {activeManagedSsid.aclPolicy === "Allow" && managedSsidRules.length === 0 && (
+                <div className="p-3 rounded-[14px] bg-[#FFF4D5] border border-[#E2B120] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px] font-[800] text-[#7A5900]">
+                  <span>
+                    ⚠️ القائمة البيضاء فارغة! أضف جهازك أولاً باش ما يتقطعش عليك هاد الويفي.
                   </span>
+                  {wifiClients.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleAddAllWifiToWhitelist}
+                      className="bg-[#14121F] text-[#D7F25C] text-[11px] font-[800] px-3 py-1.5 rounded-[999px] cursor-pointer flex-shrink-0"
+                    >
+                      ➕ أضف جميع المتصلين الآن ({wifiClients.length})
+                    </button>
+                  )}
                 </div>
-                <div className="text-[11px] font-[600] text-[#6B6880] mb-3 ltr-num">
-                  {s.alias} · Max {s.maxUsers} · {s.hidden ? "مخفي" : "ظاهر"}
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* Add device manually or pick from connected/known */}
+                <div className="bg-white p-3.5 rounded-[16px] border border-[#EEF0F5] flex flex-col gap-3">
+                  <h4 className="text-[13px] font-[900] text-[#14121F]">
+                    {activeManagedSsid.aclPolicy === "Allow"
+                      ? "➕ سماح لجهاز جديد (إضافة للقائمة البيضاء)"
+                      : "➕ إضافة MAC للقائمة"}
+                  </h4>
+
+                  <form onSubmit={handleAddManualAcl} className="flex flex-col gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={manualName}
+                        onChange={(e) => setManualName(e.target.value)}
+                        placeholder="الاسم (مثال: iPhone_Me)"
+                        className="h-9 px-3 rounded-[10px] bg-[#F6F6FA] border border-[#E2E0EE] text-[12px] font-[700] outline-none focus:border-[#5B3DF5]"
+                      />
+                      <input
+                        type="text"
+                        value={manualMac}
+                        onChange={(e) => setManualMac(e.target.value)}
+                        placeholder="MAC: AA:BB:CC:DD:EE:FF"
+                        className="h-9 px-3 rounded-[10px] bg-[#F6F6FA] border border-[#E2E0EE] text-[12px] font-[700] ltr-num outline-none focus:border-[#5B3DF5]"
+                      />
+                    </div>
+                    {macError && (
+                      <span className="text-[11px] font-[700] text-[#FF7A45]">{macError}</span>
+                    )}
+                    <button
+                      type="submit"
+                      className={`h-9 rounded-[10px] text-[12px] font-[800] text-white cursor-pointer transition-colors ${
+                        activeManagedSsid.aclPolicy === "Allow"
+                          ? "bg-[#22C55E] hover:bg-[#19a84d]"
+                          : "bg-[#5B3DF5] hover:bg-[#492ed4]"
+                      }`}
+                    >
+                      {activeManagedSsid.aclPolicy === "Allow"
+                        ? "إضافة إلى القائمة البيضاء ✓"
+                        : "إضافة إلى القائمة"}
+                    </button>
+                  </form>
+
+                  {knownPoolForAdd.length > 0 && (
+                    <div className="pt-2 border-t border-[#EEF0F5]">
+                      <span className="text-[11px] font-[800] text-[#6B6880] block mb-1.5">
+                        أو اختر مباشرة من الأجهزة المكتشفة:
+                      </span>
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                        {knownPoolForAdd.slice(0, 14).map((item) => (
+                          <button
+                            key={item.mac}
+                            type="button"
+                            onClick={() =>
+                              sendCommand("wifi_acl_block", item.mac, item.name, undefined, {
+                                interface: activeManagedSsid.instId,
+                                preservePolicy: true,
+                              })
+                            }
+                            title={`${item.mac} · ${item.sub}`}
+                            className="bg-[#F6F6FA] hover:bg-[#EFEBFF] hover:text-[#5B3DF5] text-[#14121F] text-[11px] font-[800] px-2.5 py-1 rounded-[999px] border border-[#E2E0EE] transition-colors cursor-pointer"
+                          >
+                            + {item.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sendCommand("set_ssid_config", s.instId, s.essid || s.alias, s.instId, {
-                        enable: !s.enable,
-                      })
-                    }
-                    className={`text-[11px] font-[800] px-2.5 py-1 rounded-[999px] transition-colors ${
-                      s.enable
-                        ? "bg-[#E5F8D0] text-[#2F6B0F] hover:bg-[#d5f3b6]"
-                        : "bg-[#14121F] text-white hover:bg-[#2A2740]"
-                    }`}
-                  >
-                    {s.enable ? "شغال ✓" : "مطفي"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sendCommand("set_ssid_config", s.instId, s.essid || s.alias, s.instId, {
-                        isolation: !s.isolation,
-                      })
-                    }
-                    className={`text-[11px] font-[800] px-2.5 py-1 rounded-[999px] transition-colors ${
-                      s.isolation
-                        ? "bg-[#5B3DF5] text-white"
-                        : "bg-white text-[#6B6880] border border-[#EEF0F5]"
-                    }`}
-                    title="منع الأجهزة المتصلة من رؤية بعضها البعض"
-                  >
-                    {s.isolation ? "معزول 🔒" : "عزل"}
-                  </button>
+
+                {/* Current rules on THIS SSID */}
+                <div className="bg-white p-3.5 rounded-[16px] border border-[#EEF0F5] flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-[13px] font-[900] text-[#14121F]">
+                      الأجهزة المسجلة في {activeManagedSsid.essid || activeManagedSsid.alias}
+                    </h4>
+                    <span className="text-[11px] font-[800] text-[#6B6880] ltr-num">
+                      {managedSsidRules.length} جهاز
+                    </span>
+                  </div>
+
+                  {managedSsidRules.length === 0 ? (
+                    <div className="py-6 text-center text-[12px] font-[700] text-[#6B6880] bg-[#F6F6FA] rounded-[12px]">
+                      لا يوجد أي جهاز مسجل في قائمة هذا الويفي بعد.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#EEF0F5] max-h-56 overflow-y-auto">
+                      {managedSsidRules.map((r) => {
+                        const isAllow = activeManagedSsid.aclPolicy === "Allow";
+                        const isRowBusy = busyMac === r.mac;
+                        return (
+                          <div
+                            key={`${r.instId}-${r.mac}-${r.interface}`}
+                            className="py-2 flex items-center justify-between gap-2"
+                          >
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[12.5px] font-[800] text-[#14121F]">
+                                  {r.name || "Device"}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-[900] px-2 py-0.5 rounded-[999px] ${
+                                    isAllow
+                                      ? "bg-[#E5F8D0] text-[#2F6B0F]"
+                                      : "bg-[#FFF1EA] text-[#FF7A45]"
+                                  }`}
+                                >
+                                  {isAllow ? "مسموح ✓" : "محظور 🚫"}
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-[600] text-[#6B6880] ltr-num">
+                                {r.mac}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isRowBusy}
+                              onClick={() =>
+                                sendCommand("wifi_acl_unblock", r.mac, r.name, r.instId, {
+                                  interface: activeManagedSsid.instId,
+                                })
+                              }
+                              className="bg-[#14121F] hover:bg-[#2A2740] text-white text-[11px] font-[800] px-3 py-1 rounded-[999px] cursor-pointer"
+                            >
+                              {isRowBusy ? "..." : "حذف"}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
-            ))}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -210,10 +750,13 @@ export function BentoWifiView() {
                 const isBusy = busyMac === client.mac;
                 const rssiNum = client.rssi ? parseInt(client.rssi, 10) : -60;
                 const isSignalGood = rssiNum >= -65;
+                const clientIface = client.port || "DEV.WIFI.AP1";
+                const clientSsid = ssidById.get(clientIface);
+                const isAllowMode = clientSsid?.aclPolicy === "Allow";
+                const aclInst = aclByMacAndIface.get(`${client.mac.toUpperCase()}|${clientIface}`);
 
                 return (
                   <tr key={client.mac} className="hover:bg-[#F6F6FA] transition-colors">
-                    {/* Device Name */}
                     <td className="py-3.5 px-3">
                       <div className="flex items-center gap-2.5">
                         <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E] animate-live-dot flex-shrink-0" />
@@ -246,7 +789,8 @@ export function BentoWifiView() {
                                 className="bg-[#D7F25C] text-[#14121F] text-[10px] font-[900] px-2 py-0.5 rounded-[999px]"
                                 title={client.identity.matchReason}
                               >
-                                نفس الجهاز؟ ← {client.identity.likelySameAsName} ({client.identity.matchConfidence}%)
+                                نفس الجهاز؟ ← {client.identity.likelySameAsName} (
+                                {client.identity.matchConfidence}%)
                               </span>
                             )}
                             {client.identity?.sameNameConflict && (
@@ -267,7 +811,6 @@ export function BentoWifiView() {
                       </div>
                     </td>
 
-                    {/* IP & MAC */}
                     <td className="py-3.5 px-3">
                       <div className="flex flex-col">
                         <span className="text-[13px] font-[700] text-[#14121F] ltr-num">
@@ -279,7 +822,6 @@ export function BentoWifiView() {
                       </div>
                     </td>
 
-                    {/* Band */}
                     <td className="py-3.5 px-3">
                       <div className="flex flex-col gap-1 items-start">
                         <span className="bg-[#F6F6FA] text-[#14121F] text-[11px] font-[800] px-2.5 py-1 rounded-[999px] ltr-num">
@@ -287,13 +829,14 @@ export function BentoWifiView() {
                         </span>
                         {(client.band || client.mode) && (
                           <span className="text-[10px] font-[700] text-[#6B6880] ltr-num">
-                            {[client.band, client.mode, client.mcs ? `MCS${client.mcs}` : ""].filter(Boolean).join(" · ")}
+                            {[client.band, client.mode, client.mcs ? `MCS${client.mcs}` : ""]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </span>
                         )}
                       </div>
                     </td>
 
-                    {/* Signal */}
                     <td className="py-3.5 px-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span
@@ -313,21 +856,18 @@ export function BentoWifiView() {
                       </div>
                     </td>
 
-                    {/* Speeds */}
                     <td className="py-3.5 px-3">
                       <span className="text-[12px] font-[700] text-[#14121F] ltr-num">
                         {formatRate(client.txRate)} / {formatRate(client.rxRate)}
                       </span>
                     </td>
 
-                    {/* Link time */}
                     <td className="py-3.5 px-3">
                       <span className="text-[12px] font-[600] text-[#6B6880] ltr-num">
                         {client.linkTime ? `${client.linkTime}s` : "متصل الآن"}
                       </span>
                     </td>
 
-                    {/* Actions */}
                     <td className="py-3.5 px-3 text-left">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
@@ -337,30 +877,41 @@ export function BentoWifiView() {
                         >
                           فحص
                         </button>
-                        {(() => {
-                          const aclInst = aclByMac.get(client.mac.toUpperCase());
-                          return (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() =>
-                                aclInst
-                                  ? sendCommand("wifi_acl_unblock", client.mac, client.hostname, aclInst)
-                                  : sendCommand("wifi_acl_block", client.mac, client.hostname, undefined, {
-                                      interface: client.port || "DEV.WIFI.AP1",
-                                    })
-                              }
-                              className={`text-[11px] font-[800] px-2.5 py-1.5 rounded-[999px] transition-colors ${
-                                aclInst
-                                  ? "bg-[#5B3DF5] text-white"
-                                  : "bg-[#F0EFF8] text-[#5B3DF5] hover:bg-[#e4e1f6]"
-                              }`}
-                              title="حظر على مستوى Wi-Fi L2 ACL مباشرة"
-                            >
-                              {aclInst ? "فك ACL" : "طرد L2"}
-                            </button>
-                          );
-                        })()}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            aclInst
+                              ? sendCommand("wifi_acl_unblock", client.mac, client.hostname, aclInst, {
+                                  interface: clientIface,
+                                })
+                              : sendCommand("wifi_acl_block", client.mac, client.hostname, undefined, {
+                                  interface: clientIface,
+                                })
+                          }
+                          className={`text-[11px] font-[800] px-2.5 py-1.5 rounded-[999px] transition-colors ${
+                            aclInst
+                              ? isAllowMode
+                                ? "bg-[#22C55E] text-white"
+                                : "bg-[#5B3DF5] text-white"
+                              : isAllowMode
+                              ? "bg-[#E5F8D0] text-[#2F6B0F] hover:bg-[#d5f3b6]"
+                              : "bg-[#F0EFF8] text-[#5B3DF5] hover:bg-[#e4e1f6]"
+                          }`}
+                          title={
+                            isAllowMode
+                              ? "إضافة أو إزالة من القائمة البيضاء لهذا الويفي"
+                              : "حظر على مستوى Wi-Fi L2 ACL مباشرة"
+                          }
+                        >
+                          {aclInst
+                            ? isAllowMode
+                              ? "في البيضاء ✓"
+                              : "فك ACL"
+                            : isAllowMode
+                            ? "+ بيضاء"
+                            : "طرد L2"}
+                        </button>
                         <button
                           type="button"
                           disabled={isBusy}
@@ -394,7 +945,7 @@ export function BentoWifiView() {
                                 tracked
                                   ? sendCommand("unban_identity", tracked.sourceMac, tracked.name, tracked.id)
                                   : sendCommand("auto_track_ban", client.mac, client.hostname, undefined, {
-                                      interface: client.port || "DEV.WIFI.AP1",
+                                      interface: clientIface,
                                     })
                               }
                               className={`text-[11px] font-[800] px-2.5 py-1.5 rounded-[999px] transition-colors ${
@@ -418,36 +969,40 @@ export function BentoWifiView() {
         </table>
       </div>
 
-      {/* 4. Blocked Wi-Fi L2 ACL & Auto-Reblock Management (visible even when banned devices are offline) */}
+      {/* 4. Blocked Wi-Fi L2 ACL & Auto-Reblock Management */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="bento-card bg-white text-[#14121F]">
           <div className="flex items-center justify-between mb-3">
             <div>
-              <h3 className="text-[17px] font-[800]">قائمة المطرودين من الويفي (طرد L2 / إيقاف)</h3>
+              <h3 className="text-[17px] font-[800]">قائمة المطرودين من الويفي (Blacklist / إيقاف)</h3>
               <p className="text-[12px] font-[600] text-[#6B6880]">
-                الأجهزة المحظورة حالياً في الراوتر — يمكنك فك الحظر عن أي جهاز حتى لو كان غير متصل
+                الأجهزة المحظورة حالياً في الراوتر (القوائم البيضاء تدار من كل شبكة أعلاه)
               </p>
             </div>
             <span className="bg-[#F0EFF8] text-[#5B3DF5] text-[12px] font-[900] px-3 py-1 rounded-[999px] ltr-num">
-              {wlanAclRules.length + blockedRules.length} محظور
+              {banAclRules.length + blockedRules.length} محظور
             </span>
           </div>
 
-          {wlanAclRules.length === 0 && blockedRules.length === 0 ? (
+          {banAclRules.length === 0 && blockedRules.length === 0 ? (
             <div className="py-6 text-center text-[#6B6880] text-[13px] font-[700] bg-[#F6F6FA] rounded-[18px]">
               لا يوجد أي جهاز مطرود أو محظور حالياً في الراوتر.
             </div>
           ) : (
             <div className="divide-y divide-[#EEF0F5]">
-              {wlanAclRules.map((r) => {
+              {banAclRules.map((r) => {
                 const isRowBusy = busyMac === r.mac;
+                const ssid = ssidById.get(r.interface || "DEV.WIFI.AP1");
                 return (
-                  <div key={`acl-${r.instId}-${r.mac}`} className="py-2.5 flex items-center justify-between gap-2">
+                  <div
+                    key={`acl-${r.instId}-${r.mac}`}
+                    className="py-2.5 flex items-center justify-between gap-2"
+                  >
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-[800] text-[13px]">{r.name || "Wi-Fi ACL"}</span>
                         <span className="bg-[#F0EFF8] text-[#5B3DF5] text-[10px] font-[900] px-2 py-0.5 rounded-[999px]">
-                          طرد L2
+                          طرد L2 ({ssid?.essid || r.interface})
                         </span>
                       </div>
                       <span className="text-[11px] font-[600] text-[#6B6880] ltr-num">
@@ -457,7 +1012,11 @@ export function BentoWifiView() {
                     <button
                       type="button"
                       disabled={isRowBusy}
-                      onClick={() => sendCommand("wifi_acl_unblock", r.mac, r.name, r.instId)}
+                      onClick={() =>
+                        sendCommand("wifi_acl_unblock", r.mac, r.name, r.instId, {
+                          interface: r.interface,
+                        })
+                      }
                       className="bg-[#14121F] hover:bg-[#2A2740] disabled:opacity-50 text-white text-[11px] font-[800] px-3.5 py-1.5 rounded-[999px]"
                     >
                       {isRowBusy ? "..." : "فك الطرد"}
@@ -468,7 +1027,10 @@ export function BentoWifiView() {
               {blockedRules.map((r) => {
                 const isRowBusy = busyMac === r.mac;
                 return (
-                  <div key={`fw-${r.instId}-${r.mac}`} className="py-2.5 flex items-center justify-between gap-2">
+                  <div
+                    key={`fw-${r.instId}-${r.mac}`}
+                    className="py-2.5 flex items-center justify-between gap-2"
+                  >
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-[800] text-[13px]">{r.name || "Firewall"}</span>

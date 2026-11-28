@@ -8,7 +8,22 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json();
-  const { action, mac, name, instId, interface: iface, enable, isolation, hidden, mirrorSrc, mirrorDest } = body;
+  const {
+    action,
+    mac,
+    name,
+    instId,
+    interface: iface,
+    enable,
+    isolation,
+    hidden,
+    essid,
+    maxUsers,
+    aclPolicy,
+    preservePolicy,
+    mirrorSrc,
+    mirrorDest,
+  } = body;
   const allowedActions = [
     "block",
     "unblock",
@@ -20,6 +35,7 @@ export async function POST(req: NextRequest) {
     "auto_track_ban",
     "unban_identity",
     "set_ssid_config",
+    "set_wlan_acl_policy",
     "set_port_mirror",
   ];
   if (!allowedActions.includes(action)) {
@@ -120,15 +136,22 @@ export async function POST(req: NextRequest) {
     if (!instId) {
       return NextResponse.json({ error: "Missing instId for SSID config" }, { status: 400 });
     }
+    const cleanEssid = typeof essid === "string" && essid.trim() ? essid.trim().slice(0, 32) : undefined;
+    const cleanMax =
+      typeof maxUsers === "number" && Number.isFinite(maxUsers)
+        ? Math.max(1, Math.min(64, Math.round(maxUsers)))
+        : undefined;
     state.commands.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       action,
       mac: String(instId),
-      name: name || String(instId),
+      name: cleanEssid || name || String(instId),
       instId: String(instId),
       enable,
       isolation,
       hidden,
+      ...(cleanEssid ? { essid: cleanEssid } : {}),
+      ...(cleanMax !== undefined ? { maxUsers: cleanMax } : {}),
       createdAt: new Date().toISOString(),
     });
     state.wlanSsids = (state.wlanSsids || []).map((s) =>
@@ -138,8 +161,34 @@ export async function POST(req: NextRequest) {
             enable: typeof enable === "boolean" ? enable : s.enable,
             isolation: typeof isolation === "boolean" ? isolation : s.isolation,
             hidden: typeof hidden === "boolean" ? hidden : s.hidden,
+            essid: cleanEssid ?? s.essid,
+            maxUsers: cleanMax ?? s.maxUsers,
           }
         : s
+    );
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "set_wlan_acl_policy") {
+    const targetIface = String(iface || instId || "").trim();
+    const validPolicy =
+      aclPolicy === "Ban" || aclPolicy === "Allow" || aclPolicy === "Disabled" ? aclPolicy : null;
+    if (!targetIface || !validPolicy) {
+      return NextResponse.json({ error: "Invalid SSID interface or aclPolicy" }, { status: 400 });
+    }
+    state.commands.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action,
+      mac: targetIface,
+      name: name || targetIface,
+      instId: targetIface,
+      interface: targetIface,
+      aclPolicy: validPolicy,
+      createdAt: new Date().toISOString(),
+    });
+    state.wlanSsids = (state.wlanSsids || []).map((s) =>
+      s.instId === targetIface ? { ...s, aclPolicy: validPolicy } : s
     );
     await writeState(state);
     return NextResponse.json({ ok: true, queued: state.commands.length, state });
@@ -204,6 +253,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "wifi_acl_block" || action === "wifi_acl_unblock") {
+    const targetIface = String(iface || "DEV.WIFI.AP1");
     if (action === "wifi_acl_block" && !mac) {
       return NextResponse.json({ error: "Missing MAC for Wi-Fi ACL" }, { status: 400 });
     }
@@ -213,25 +263,31 @@ export async function POST(req: NextRequest) {
       mac: upperMac,
       name: name || "Wi-Fi Client",
       instId: instId || "",
-      interface: iface || "DEV.WIFI.AP1",
+      interface: targetIface,
+      ...(typeof preservePolicy === "boolean" ? { preservePolicy } : {}),
       createdAt: new Date().toISOString(),
     });
     if (action === "wifi_acl_block") {
       state.wlanAclRules = state.wlanAclRules || [];
-      if (!state.wlanAclRules.some((r) => r.mac.toUpperCase() === upperMac)) {
+      if (!state.wlanAclRules.some((r) => r.mac.toUpperCase() === upperMac && r.interface === targetIface)) {
         state.wlanAclRules.push({
           instId: instId || "pending",
           name: name || "Wi-Fi Client",
           mac: upperMac,
-          interface: iface || "DEV.WIFI.AP1",
+          interface: targetIface,
         });
       }
-      upsertBannedIdentity(["wifi_acl"], iface || "DEV.WIFI.AP1");
+      const targetSsid = (state.wlanSsids || []).find((s) => s.instId === targetIface);
+      if (targetSsid?.aclPolicy !== "Allow" && !preservePolicy) {
+        upsertBannedIdentity(["wifi_acl"], targetIface);
+      }
     } else {
-      if (instId) {
+      if (instId && instId !== "pending") {
         state.wlanAclRules = (state.wlanAclRules || []).filter((r) => r.instId !== instId);
       } else if (upperMac) {
-        state.wlanAclRules = (state.wlanAclRules || []).filter((r) => r.mac.toUpperCase() !== upperMac);
+        state.wlanAclRules = (state.wlanAclRules || []).filter(
+          (r) => !(r.mac.toUpperCase() === upperMac && (!iface || r.interface === targetIface))
+        );
       }
       removeBannedType("wifi_acl");
     }
