@@ -1,12 +1,18 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { useDashboard } from "@/features/dashboard/DashboardContext";
 
 export function BentoGatewayView() {
-  const { state, webEquipment, setActiveProxyIframe, showToast } = useDashboard();
+  const { state, webEquipment, setActiveProxyIframe, sendCommand } = useDashboard();
   const rh = state?.routerHealth;
   const dhcpLeases = state?.dhcpLeases || [];
+  const dhcpStaticRules = state?.dhcpStaticRules || [];
+
+  const [pinName, setPinName] = useState("");
+  const [pinIp, setPinIp] = useState("");
+  const [pinMac, setPinMac] = useState("");
+  const [pinErr, setPinErr] = useState("");
 
   return (
     <div className="flex flex-col gap-5">
@@ -235,21 +241,144 @@ export function BentoGatewayView() {
                 <th className="py-2 px-2">IP</th>
                 <th className="py-2 px-2">MAC</th>
                 <th className="py-2 px-2">المنفذ</th>
+                <th className="py-2 px-2">تثبيت</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EEF0F5]">
-              {dhcpLeases.map((dl) => (
-                <tr key={dl.mac + dl.ip} className="hover:bg-[#F6F6FA]">
-                  <td className="py-2 px-2 font-[800]">{dl.hostname || "بدون اسم"}</td>
-                  <td className="py-2 px-2 ltr-num font-[700]">{dl.ip}</td>
-                  <td className="py-2 px-2 ltr-num text-[#6B6880]">{dl.mac}</td>
-                  <td className="py-2 px-2 ltr-num">{dl.port || "-"}</td>
-                </tr>
-              ))}
+              {dhcpLeases.map((dl) => {
+                const isPinned = dhcpStaticRules.some(
+                  (r) => r.mac.toUpperCase() === dl.mac.toUpperCase()
+                );
+                return (
+                  <tr key={dl.mac + dl.ip} className="hover:bg-[#F6F6FA]">
+                    <td className="py-2 px-2 font-[800]">{dl.hostname || "بدون اسم"}</td>
+                    <td className="py-2 px-2 ltr-num font-[700]">{dl.ip}</td>
+                    <td className="py-2 px-2 ltr-num text-[#6B6880]">{dl.mac}</td>
+                    <td className="py-2 px-2 ltr-num">{dl.port || "-"}</td>
+                    <td className="py-2 px-2">
+                      {isPinned ? (
+                        <span className="text-[10.5px] font-[900] text-[#2F6B0F] bg-[#E5F8D0] px-2.5 py-1 rounded-[999px]">
+                          مثبّت ✓
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sendCommand(
+                              "add_dhcp_static",
+                              dl.mac,
+                              dl.hostname || dl.ip,
+                              undefined,
+                              { ip: dl.ip }
+                            )
+                          }
+                          className="text-[10.5px] font-[800] bg-[#5B3DF5] hover:bg-[#492ed4] text-white px-2.5 py-1 rounded-[999px] cursor-pointer"
+                        >
+                          تثبيت IP 📌
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
+
+      {/* 4. ZTE DHCP Static IP Bindings */}
+      <div className="bento-card bg-white text-[#14121F] flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[18px] font-[900]">تثبيت العناوين الثابتة (DHCP Static Lease)</h3>
+            <p className="text-[12px] font-[600] text-[#6B6880]">
+              تثبيت IP دائم للروتورات الفرعية أو DVR داخل ZTE F680 باش ما يتبدلش بعد Restart
+            </p>
+          </div>
+          <span className="bg-[#14121F] text-white text-[11px] font-[800] px-3 py-1 rounded-[999px] ltr-num">
+            {dhcpStaticRules.length} قاعدة مثبّتة
+          </span>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const cleanMac = pinMac.trim().toUpperCase().replace(/-/g, ":");
+            const cleanIp = pinIp.trim();
+            if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleanMac)) {
+              setPinErr("صيغة الـ MAC غير صحيحة");
+              return;
+            }
+            if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(cleanIp)) {
+              setPinErr("صيغة الـ IP غير صحيحة");
+              return;
+            }
+            setPinErr("");
+            await sendCommand("add_dhcp_static", cleanMac, pinName.trim() || cleanIp, undefined, {
+              ip: cleanIp,
+            });
+            setPinName("");
+            setPinIp("");
+            setPinMac("");
+          }}
+          className="p-3 rounded-[16px] bg-[#F6F6FA] border border-[#EEF0F5] flex flex-wrap items-center gap-2"
+        >
+          <input
+            type="text"
+            value={pinName}
+            onChange={(e) => setPinName(e.target.value)}
+            placeholder="الاسم (مثلاً: DVR أو TP-Link)..."
+            className="h-9 px-3 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[700] flex-1 min-w-[140px]"
+          />
+          <input
+            type="text"
+            value={pinIp}
+            onChange={(e) => setPinIp(e.target.value)}
+            placeholder="192.168.1.50"
+            className="h-9 px-3 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[700] ltr-num w-[135px]"
+          />
+          <input
+            type="text"
+            value={pinMac}
+            onChange={(e) => setPinMac(e.target.value)}
+            placeholder="AA:BB:CC:DD:EE:FF"
+            className="h-9 px-3 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[700] ltr-num w-[165px]"
+          />
+          <button
+            type="submit"
+            className="h-9 px-4 rounded-[999px] bg-[#5B3DF5] hover:bg-[#492ed4] text-white text-[12px] font-[800] cursor-pointer"
+          >
+            + تثبيت IP
+          </button>
+          {pinErr && <span className="w-full text-[11px] font-[800] text-[#FF7A45]">{pinErr}</span>}
+        </form>
+
+        {dhcpStaticRules.length === 0 ? (
+          <div className="py-5 text-center text-[12px] font-[700] text-[#6B6880] bg-[#F6F6FA] rounded-[14px]">
+            لا توجد عناوين مثبّتة مسجلة حالياً
+          </div>
+        ) : (
+          <div className="divide-y divide-[#EEF0F5] max-h-64 overflow-y-auto">
+            {dhcpStaticRules.map((r) => (
+              <div key={r.instId + r.mac} className="py-2.5 flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[13px] font-[800] text-[#14121F]">{r.name || "جهاز"}</span>
+                  <div className="text-[11px] font-[700] text-[#6B6880] ltr-num">
+                    {r.ip} · {r.mac}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => sendCommand("delete_dhcp_static", r.mac, r.name, r.instId)}
+                  className="bg-[#14121F] hover:bg-[#2A2740] text-white text-[11px] font-[800] px-3 py-1 rounded-[999px] cursor-pointer"
+                >
+                  حذف
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

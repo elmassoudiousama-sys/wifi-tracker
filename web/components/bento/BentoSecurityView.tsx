@@ -17,7 +17,12 @@ export function BentoSecurityView() {
   const wlanAclRules = state?.wlanAclRules || [];
   const bannedIdentities = state?.bannedIdentities || [];
   const portMirror = state?.portMirror;
+  const timeRules = state?.timeRules || [];
   const [mirrorDest, setMirrorDest] = useState("DEV.BRIDGING.BR1.BRPORT5");
+  const [trMac, setTrMac] = useState("");
+  const [trName, setTrName] = useState("");
+  const [trStart, setTrStart] = useState("23:00");
+  const [trEnd, setTrEnd] = useState("07:00");
 
   const exposedDevices = (state?.devices || [])
     .concat(
@@ -413,6 +418,143 @@ export function BentoSecurityView() {
                 >
                   فك الحظر الدائم
                 </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 5. Time-Based Internet Rules (قطع الإنترنت المؤقت بالجدولة) */}
+      <div className="bento-card bg-white text-[#14121F] flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[18px] font-[800]">قطع الإنترنت المؤقت بالجدولة (Time Rules)</h3>
+            <p className="text-[12px] font-[600] text-[#6B6880]">
+              تقطع الإنترنت أوتوماتيكياً على أي هاتف أو روتر في ساعات محددة يومياً ويرجع أوتوماتيكياً
+            </p>
+          </div>
+          <span className="bg-[#14121F] text-white text-[11px] font-[800] px-3 py-1 rounded-[999px] ltr-num">
+            {timeRules.length} قاعدة
+          </span>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const cleanMac = trMac.trim().toUpperCase().replace(/-/g, ":");
+            if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleanMac)) return;
+            await sendCommand("save_time_rule", cleanMac, trName.trim() || cleanMac, undefined, {
+              schedule: {
+                mac: cleanMac,
+                name: trName.trim() || cleanMac,
+                start: trStart,
+                end: trEnd,
+                enabled: true,
+              },
+            });
+            setTrMac("");
+            setTrName("");
+          }}
+          className="p-3 rounded-[16px] bg-[#F6F6FA] border border-[#EEF0F5] flex flex-wrap items-center gap-2"
+        >
+          <select
+            value=""
+            onChange={(e) => {
+              const val = e.target.value;
+              if (!val) return;
+              const [m, n] = val.split("|");
+              setTrMac(m || "");
+              setTrName(n || "");
+            }}
+            className="h-9 px-3 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[700] min-w-[160px]"
+          >
+            <option value="">اختر جهاز متصل...</option>
+            {(state?.wifiClients || []).map((w) => (
+              <option key={w.mac} value={`${w.mac}|${w.hostname || w.mac}`}>
+                📶 {w.hostname || w.ip} ({w.mac})
+              </option>
+            ))}
+            {(state?.devices || []).map((d) => (
+              <option key={d.mac} value={`${d.mac}|${d.name || d.mac}`}>
+                🔌 {d.name || d.expectedIp} ({d.mac})
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={trMac}
+            onChange={(e) => setTrMac(e.target.value)}
+            placeholder="MAC: AA:BB:CC:DD:EE:FF"
+            className="h-9 px-3 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[700] ltr-num w-[165px]"
+          />
+          <input
+            type="text"
+            value={trName}
+            onChange={(e) => setTrName(e.target.value)}
+            placeholder="اسم الجهاز..."
+            className="h-9 px-3 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[700] w-[130px]"
+          />
+          <input
+            type="time"
+            value={trStart}
+            onChange={(e) => setTrStart(e.target.value)}
+            className="h-9 px-2 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[800] ltr-num"
+          />
+          <span className="text-[11px] font-[800] text-[#6B6880]">→</span>
+          <input
+            type="time"
+            value={trEnd}
+            onChange={(e) => setTrEnd(e.target.value)}
+            className="h-9 px-2 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[800] ltr-num"
+          />
+          <button
+            type="submit"
+            className="h-9 px-4 rounded-[999px] bg-[#5B3DF5] hover:bg-[#492ed4] text-white text-[12px] font-[800] cursor-pointer"
+          >
+            + إضافة قاعدة
+          </button>
+        </form>
+
+        {timeRules.length === 0 ? (
+          <div className="py-5 text-center text-[12px] font-[700] text-[#6B6880] bg-[#F6F6FA] rounded-[14px]">
+            لا توجد قواعد قطع وقتي مفعلة حالياً
+          </div>
+        ) : (
+          <div className="divide-y divide-[#EEF0F5]">
+            {timeRules.map((tr) => (
+              <div key={tr.id} className="py-2.5 flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[13px] font-[800] text-[#14121F]">{tr.name}</span>
+                  <div className="text-[11px] font-[700] text-[#6B6880] ltr-num">
+                    {tr.mac} · قطع يومي: {tr.start} → {tr.end}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendCommand("save_time_rule", tr.mac, tr.name, undefined, {
+                        schedule: { ...tr, enabled: !tr.enabled },
+                      })
+                    }
+                    className={`text-[10.5px] font-[800] px-2.5 py-1 rounded-[999px] cursor-pointer ${
+                      tr.enabled ? "bg-[#E5F8D0] text-[#2F6B0F]" : "bg-[#F6F6FA] text-[#6B6880]"
+                    }`}
+                  >
+                    {tr.enabled ? "مفعل" : "موقوف"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendCommand("delete_time_rule", tr.mac, tr.name, undefined, {
+                        scheduleId: tr.id,
+                      })
+                    }
+                    className="bg-[#14121F] text-white text-[10.5px] font-[800] px-2.5 py-1 rounded-[999px] cursor-pointer"
+                  >
+                    حذف
+                  </button>
+                </div>
               </div>
             ))}
           </div>

@@ -145,7 +145,11 @@ export type CommandAction =
   | "unban_identity"
   | "set_ssid_config"
   | "set_wlan_acl_policy"
-  | "set_port_mirror";
+  | "set_port_mirror"
+  | "set_radio_config"
+  | "add_dhcp_static"
+  | "delete_dhcp_static"
+  | "restart_agent";
 
 export interface PendingCommand {
   id: string;
@@ -159,6 +163,13 @@ export interface PendingCommand {
   hidden?: boolean;
   essid?: string;
   maxUsers?: number;
+  keyPassphrase?: string;
+  txPower?: string;
+  channel?: string;
+  autoChannel?: boolean;
+  radioStatus?: boolean;
+  bandWidth?: string;
+  ip?: string;
   aclPolicy?: "Disabled" | "Ban" | "Allow";
   preservePolicy?: boolean;
   mirrorSrc?: string;
@@ -347,6 +358,79 @@ export interface CorrelationInsight {
   lastObserved: string;
 }
 
+export interface WlanRadioConfig {
+  instId: string;
+  band: string;
+  radioStatus: boolean;
+  txPower: string;
+  channel: string;
+  autoChannel: boolean;
+  bandWidth: string;
+  standard: string;
+}
+
+export interface DhcpStaticRule {
+  instId: string;
+  name: string;
+  ip: string;
+  mac: string;
+}
+
+export interface WifiScheduleRule {
+  id: string;
+  ssidId: string;
+  ssidName?: string;
+  start: string;
+  end: string;
+  days?: number[];
+  mode: "off_during_window" | "on_during_window";
+  enabled: boolean;
+}
+
+export interface DeviceTimeRule {
+  id: string;
+  mac: string;
+  name: string;
+  start: string;
+  end: string;
+  days?: number[];
+  enabled: boolean;
+}
+
+export interface AgentHealthInfo {
+  host: string;
+  platform: string;
+  uptimeSec: number;
+  pollSeconds: number;
+  localIp: string;
+  diskFreeMb: number;
+  batteryPct: number | null;
+  batteryStatus: string;
+  batteryTempC: number | null;
+  plugged: boolean | null;
+  wifi: {
+    ip: string;
+    mac: string;
+    rssi: string | number;
+    txRate: string | number;
+    band: string;
+  } | null;
+  checkedAt: string;
+}
+
+export interface DailyPortUsage {
+  date: string;
+  ports: Record<string, number>;
+  totalGb: number;
+}
+
+export interface HistoryArchiveState {
+  lastRecordedAt?: string;
+  lastPortBytes?: Record<string, { rx: number; tx: number }>;
+  dailyPorts: DailyPortUsage[];
+  monthlyBlackouts: BlackoutEvent[];
+}
+
 export interface MonitorState {
   updatedAt: string | null;
   totalKnown: number;
@@ -359,8 +443,11 @@ export interface MonitorState {
   wlanAclRules?: WlanAclRule[];
   bannedIdentities?: BannedIdentity[];
   wlanSsids?: WlanSsidConfig[];
+  wlanRadios?: WlanRadioConfig[];
+  dhcpStaticRules?: DhcpStaticRule[];
   dhcpLeases?: DhcpLeaseEntry[];
   routerHealth?: RouterHealthInfo;
+  agentHealth?: AgentHealthInfo;
   portMirror?: PortMirrorConfig;
   lanPorts?: LanPortStat[];
   lanPortRates?: LanPortRate[];
@@ -368,6 +455,8 @@ export interface MonitorState {
   rogueDhcp?: RogueDhcpInfo;
   diagnostics?: WanDiagnostics;
   correlationInsights?: CorrelationInsight[];
+  wifiSchedules?: WifiScheduleRule[];
+  timeRules?: DeviceTimeRule[];
   topology?: Record<string, TopologyNodeMeta>;
   canvas?: CanvasLayout;
   alerts: AlertItem[];
@@ -521,6 +610,26 @@ async function writeKeyJson(key: string, localPath: string, value: unknown): Pro
 
   fs.mkdirSync(path.dirname(localPath), { recursive: true });
   fs.writeFileSync(localPath, serialized, "utf-8");
+}
+
+const HISTORY_KEY = "fiber_monitor_history_v1";
+const HISTORY_LOCAL_PATH = path.join(process.cwd(), ".data", "monitor-history.json");
+
+export async function readHistoryArchive(): Promise<HistoryArchiveState> {
+  const data = await readKeyJson<HistoryArchiveState>(HISTORY_KEY, HISTORY_LOCAL_PATH, {
+    dailyPorts: [],
+    monthlyBlackouts: [],
+  });
+  return {
+    lastRecordedAt: data?.lastRecordedAt,
+    lastPortBytes: data?.lastPortBytes || {},
+    dailyPorts: Array.isArray(data?.dailyPorts) ? data.dailyPorts : [],
+    monthlyBlackouts: Array.isArray(data?.monthlyBlackouts) ? data.monthlyBlackouts : [],
+  };
+}
+
+export async function writeHistoryArchive(archive: HistoryArchiveState): Promise<void> {
+  await writeKeyJson(HISTORY_KEY, HISTORY_LOCAL_PATH, archive);
 }
 
 export async function getAuthLockStatus(req: Request): Promise<{

@@ -1,7 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CommandAction, DeviceState, MonitorState, WifiClient } from "@/lib/store";
+import type {
+  BlackoutEvent,
+  CommandAction,
+  DailyPortUsage,
+  DeviceState,
+  MonitorState,
+  WifiClient,
+} from "@/lib/store";
 import type { DrawerTab, HistoryPoint, SortCol, SortDir, StatusFilter, View } from "@/features/dashboard/types";
 import { formatPortLabel, hasWebAdmin, isWifiDevice } from "@/features/dashboard/utils";
 
@@ -28,6 +35,11 @@ export function useDashboardState() {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("info");
 
   const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [historyArchive, setHistoryArchive] = useState<{
+    dailyPorts: DailyPortUsage[];
+    monthlyBlackouts: BlackoutEvent[];
+    lastRecordedAt: string | null;
+  }>({ dailyPorts: [], monthlyBlackouts: [], lastRecordedAt: null });
   const [showRx, setShowRx] = useState(true);
   const [showTx, setShowTx] = useState(true);
 
@@ -185,12 +197,31 @@ export function useDashboardState() {
     }
   }, []);
 
+  const fetchHistoryArchive = useCallback(async (pw: string) => {
+    if (!pw) return;
+    try {
+      const res = await fetch("/api/history", {
+        headers: { "x-admin-password": pw },
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setHistoryArchive({
+          dailyPorts: data.dailyPorts || [],
+          monthlyBlackouts: data.monthlyBlackouts || [],
+          lastRecordedAt: data.lastRecordedAt || null,
+        });
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     if (!authed || !password) return;
     fetchStatus(password);
+    fetchHistoryArchive(password);
     const id = setInterval(() => fetchStatus(password), 4000);
     return () => clearInterval(id);
-  }, [authed, password, fetchStatus]);
+  }, [authed, password, fetchStatus, fetchHistoryArchive]);
 
   // Collect measurements every time state updates
   useEffect(() => {
@@ -225,7 +256,7 @@ export function useDashboardState() {
   }
 
   async function sendCommand(
-    action: CommandAction,
+    action: CommandAction | "save_wifi_schedule" | "delete_wifi_schedule" | "save_time_rule" | "delete_time_rule",
     mac: string = "",
     name: string = "",
     instId?: string,
@@ -236,6 +267,15 @@ export function useDashboardState() {
       hidden?: boolean;
       essid?: string;
       maxUsers?: number;
+      keyPassphrase?: string;
+      txPower?: string;
+      channel?: string;
+      autoChannel?: boolean;
+      radioStatus?: boolean;
+      bandWidth?: string;
+      ip?: string;
+      schedule?: Record<string, unknown>;
+      scheduleId?: string;
       aclPolicy?: "Disabled" | "Ban" | "Allow";
       preservePolicy?: boolean;
       mirrorSrc?: string;
@@ -281,6 +321,14 @@ export function useDashboardState() {
           showToast(`تم تغيير وضع ${name} إلى ${modeTxt} ✓`);
         }
         else if (action === "set_port_mirror") showToast("تم إرسال إعداد Port Mirroring للراوتر ✓");
+        else if (action === "set_radio_config") showToast(`تم إرسال إعدادات راديو ${name} ✓`);
+        else if (action === "add_dhcp_static") showToast(`تم تثبيت IP ثابت لـ ${name} ✓`);
+        else if (action === "delete_dhcp_static") showToast(`تم حذف تثبيت IP لـ ${name} ✓`);
+        else if (action === "restart_agent") showToast("تم إرسال أمر إعادة تشغيل سكربت الهاتف ✓");
+        else if (action === "save_wifi_schedule") showToast("تم حفظ جدولة الويفي ✓");
+        else if (action === "delete_wifi_schedule") showToast("تم حذف جدولة الويفي ✓");
+        else if (action === "save_time_rule") showToast(`تم حفظ قاعدة الوقت لـ ${name} ✓`);
+        else if (action === "delete_time_rule") showToast("تم حذف قاعدة الوقت ✓");
         else if (action === "reboot_router") showToast("تم إرسال أمر إعادة تشغيل الراوتر للهاتف ✓");
         else if (action === "run_diagnostics") showToast("جاري فحص جودة الاتصال والبينغ...");
         else if (action === "rescan_network") showToast("جاري فحص كابلات الشبكة وتحديث الأجهزة...");
@@ -732,6 +780,8 @@ export function useDashboardState() {
     setDrawerTab,
     history,
     setHistory,
+    historyArchive,
+    fetchHistoryArchive,
     showRx,
     setShowRx,
     showTx,

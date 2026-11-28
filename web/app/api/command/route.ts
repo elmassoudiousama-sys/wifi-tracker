@@ -19,6 +19,15 @@ export async function POST(req: NextRequest) {
     hidden,
     essid,
     maxUsers,
+    keyPassphrase,
+    txPower,
+    channel,
+    autoChannel,
+    radioStatus,
+    bandWidth,
+    ip,
+    schedule,
+    scheduleId,
     aclPolicy,
     preservePolicy,
     mirrorSrc,
@@ -37,6 +46,14 @@ export async function POST(req: NextRequest) {
     "set_ssid_config",
     "set_wlan_acl_policy",
     "set_port_mirror",
+    "set_radio_config",
+    "add_dhcp_static",
+    "delete_dhcp_static",
+    "restart_agent",
+    "save_wifi_schedule",
+    "delete_wifi_schedule",
+    "save_time_rule",
+    "delete_time_rule",
   ];
   if (!allowedActions.includes(action)) {
     return NextResponse.json({ error: "Invalid command" }, { status: 400 });
@@ -141,6 +158,16 @@ export async function POST(req: NextRequest) {
       typeof maxUsers === "number" && Number.isFinite(maxUsers)
         ? Math.max(1, Math.min(64, Math.round(maxUsers)))
         : undefined;
+    const cleanPsk =
+      typeof keyPassphrase === "string" && keyPassphrase.trim().length > 0
+        ? keyPassphrase.trim()
+        : undefined;
+    if (cleanPsk !== undefined && (cleanPsk.length < 8 || cleanPsk.length > 63)) {
+      return NextResponse.json(
+        { error: "كلمة سر الويفي يجب أن تكون بين 8 و 63 حرفاً" },
+        { status: 400 }
+      );
+    }
     state.commands.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       action,
@@ -152,6 +179,7 @@ export async function POST(req: NextRequest) {
       hidden,
       ...(cleanEssid ? { essid: cleanEssid } : {}),
       ...(cleanMax !== undefined ? { maxUsers: cleanMax } : {}),
+      ...(cleanPsk !== undefined ? { keyPassphrase: cleanPsk } : {}),
       createdAt: new Date().toISOString(),
     });
     state.wlanSsids = (state.wlanSsids || []).map((s) =>
@@ -221,6 +249,155 @@ export async function POST(req: NextRequest) {
       src: mirrorSrc || "IGD.WANALL",
       dest: enable ? mirrorDest || "" : "",
     };
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "set_radio_config") {
+    const targetId = String(instId || iface || "").trim();
+    if (!targetId) {
+      return NextResponse.json({ error: "Missing radio instId" }, { status: 400 });
+    }
+    state.commands.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action,
+      mac: targetId,
+      name: name || targetId,
+      instId: targetId,
+      ...(txPower !== undefined ? { txPower: String(txPower) } : {}),
+      ...(channel !== undefined ? { channel: String(channel) } : {}),
+      ...(typeof autoChannel === "boolean" ? { autoChannel } : {}),
+      ...(typeof radioStatus === "boolean" ? { radioStatus } : {}),
+      ...(bandWidth !== undefined ? { bandWidth: String(bandWidth) } : {}),
+      createdAt: new Date().toISOString(),
+    });
+    state.wlanRadios = (state.wlanRadios || []).map((r) =>
+      r.instId === targetId
+        ? {
+            ...r,
+            txPower: txPower !== undefined ? String(txPower) : r.txPower,
+            channel: channel !== undefined ? String(channel) : r.channel,
+            autoChannel: typeof autoChannel === "boolean" ? autoChannel : r.autoChannel,
+            radioStatus: typeof radioStatus === "boolean" ? radioStatus : r.radioStatus,
+            bandWidth: bandWidth !== undefined ? String(bandWidth) : r.bandWidth,
+          }
+        : r
+    );
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "add_dhcp_static") {
+    const cleanIp = String(ip || "").trim();
+    if (!upperMac || !/^\d{1,3}(\.\d{1,3}){3}$/.test(cleanIp)) {
+      return NextResponse.json({ error: "Invalid IP or MAC address" }, { status: 400 });
+    }
+    state.commands.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action,
+      mac: upperMac,
+      name: name || cleanIp,
+      ip: cleanIp,
+      createdAt: new Date().toISOString(),
+    });
+    state.dhcpStaticRules = state.dhcpStaticRules || [];
+    if (!state.dhcpStaticRules.some((r) => r.mac.toUpperCase() === upperMac)) {
+      state.dhcpStaticRules.push({
+        instId: "pending",
+        name: name || cleanIp,
+        ip: cleanIp,
+        mac: upperMac,
+      });
+    }
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "delete_dhcp_static") {
+    const targetId = String(instId || "").trim();
+    if (!targetId) {
+      return NextResponse.json({ error: "Missing DHCP static instId" }, { status: 400 });
+    }
+    state.commands.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action,
+      mac: upperMac || targetId,
+      name: name || targetId,
+      instId: targetId,
+      createdAt: new Date().toISOString(),
+    });
+    state.dhcpStaticRules = (state.dhcpStaticRules || []).filter((r) => r.instId !== targetId);
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "restart_agent") {
+    state.commands.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action,
+      mac: "AGENT",
+      name: "itel Agent Restart",
+      createdAt: new Date().toISOString(),
+    });
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "save_wifi_schedule" && schedule && typeof schedule === "object") {
+    const list = state.wifiSchedules || [];
+    const id = String(schedule.id || `ws-${Date.now()}`);
+    const entry = {
+      id,
+      ssidId: String(schedule.ssidId || "DEV.WIFI.AP1"),
+      ssidName: String(schedule.ssidName || ""),
+      start: String(schedule.start || "23:00"),
+      end: String(schedule.end || "07:00"),
+      days: Array.isArray(schedule.days) ? schedule.days : undefined,
+      mode: schedule.mode === "on_during_window" ? ("on_during_window" as const) : ("off_during_window" as const),
+      enabled: schedule.enabled !== false,
+    };
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+    state.wifiSchedules = list;
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "delete_wifi_schedule") {
+    const targetId = String(scheduleId || instId || "").trim();
+    state.wifiSchedules = (state.wifiSchedules || []).filter((s) => s.id !== targetId);
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "save_time_rule" && schedule && typeof schedule === "object") {
+    const list = state.timeRules || [];
+    const ruleMac = String(schedule.mac || upperMac || "").trim().toUpperCase();
+    if (!ruleMac) {
+      return NextResponse.json({ error: "Missing MAC for time rule" }, { status: 400 });
+    }
+    const id = String(schedule.id || `tr-${Date.now()}`);
+    const entry = {
+      id,
+      mac: ruleMac,
+      name: String(schedule.name || name || ruleMac),
+      start: String(schedule.start || "23:00"),
+      end: String(schedule.end || "07:00"),
+      days: Array.isArray(schedule.days) ? schedule.days : undefined,
+      enabled: schedule.enabled !== false,
+    };
+    const idx = list.findIndex((r) => r.id === id);
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+    state.timeRules = list;
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "delete_time_rule") {
+    const targetId = String(scheduleId || instId || "").trim();
+    state.timeRules = (state.timeRules || []).filter((r) => r.id !== targetId);
     await writeState(state);
     return NextResponse.json({ ok: true, queued: state.commands.length, state });
   }

@@ -112,6 +112,7 @@ BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 DEVICES_PATH = BASE_DIR / "devices.json"
 MODEL_CACHE_PATH = BASE_DIR / "device_models.json"
+SCHEDULES_PATH = BASE_DIR / "schedules.json"
 
 
 def _load_model_cache() -> Dict[str, Dict[str, str]]:
@@ -155,6 +156,187 @@ _WARNED_SUSPICIOUS_MACS: Set[str] = set()
 _CYCLE_COUNT = 0
 _CORRELATION_ENGINE = CorrelationEngine()
 _IDENTITY_ENGINE = IdentityEngine()
+
+
+import platform
+import shutil
+import subprocess
+
+_AGENT_START_TS = time.time()
+_PENDING_AGENT_RESTART = False
+_LAST_WLAN_RADIOS: List[Dict[str, Any]] = []
+_LAST_DHCP_STATIC: List[Dict[str, str]] = []
+_SCHEDULE_BLOCKED_MACS: Set[str] = set()
+
+
+def _load_schedules_cache() -> Dict[str, Any]:
+    if SCHEDULES_PATH.exists():
+        try:
+            data = json.loads(SCHEDULES_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {"wifiSchedules": [], "timeRules": []}
+
+
+def _save_schedules_cache(data: Dict[str, Any]) -> None:
+    try:
+        SCHEDULES_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+_SCHEDULES_CACHE: Dict[str, Any] = _load_schedules_cache()
+
+
+def _is_in_time_window(start_hhmm: str, end_hhmm: str, days: Optional[List[int]] = None) -> bool:
+    now = datetime.now()
+    if days and len(days) > 0 and now.weekday() not in days:
+        return False
+    cur = now.strftime("%H:%M")
+    if start_hhmm == end_hhmm:
+        return False
+    if start_hhmm < end_hhmm:
+        return start_hhmm <= cur < end_hhmm
+    return cur >= start_hhmm or cur < end_hhmm
+
+
+def _collect_agent_health(wifi_clients: List[Dict[str, Any]], cfg: Dict[str, Any]) -> Dict[str, Any]:
+    battery_pct: Optional[int] = None
+    battery_status = ""
+    battery_temp: Optional[float] = None
+    plugged = False
+
+    if shutil.which("termux-battery-status"):
+        try:
+            out = subprocess.check_output(["termux-battery-status"], timeout=2, text=True)
+            b = json.loads(out)
+            if isinstance(b, dict) and "percentage" in b:
+                battery_pct = int(b["percentage"])
+                battery_status = str(b.get("status", ""))
+                plugged = str(b.get("plugged", "UNPLUGGED")) != "UNPLUGGED"
+                if "temperature" in b:
+                    battery_temp = round(float(b["temperature"]), 1)
+        except Exception:
+            pass
+
+    if battery_pct is None:
+        try:
+            cap_p = Path("/sys/class/power_supply/battery/capacity")
+            if cap_p.exists():
+                battery_pct = int(cap_p.read_text().strip())
+                st_p = Path("/sys/class/power_supply/battery/status")
+                if st_p.exists():
+                    battery_status = st_p.read_text().strip()
+                    plugged = battery_status.lower() in ("charging", "full")
+                tmp_p = Path("/sys/class/power_supply/battery/temp")
+                if tmp_p.exists():
+                    battery_temp = round(int(tmp_p.read_text().strip()) / 10.0, 1)
+        except Exception:
+            pass
+
+    local_ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.1.1", 80))
+        local_ip = s.getsockname()[0]
+        s.close()
+    except Exception:
+        pass
+
+    self_wifi = None
+    for w in wifi_clients:
+        if (local_ip and w.get("ip") == local_ip) or "itel" in str(w.get("hostname", "")).lower():
+            self_wifi = {
+                "ip": w.get("ip", ""),
+                "mac": w.get("mac", ""),
+                "rssi": w.get("rssi", ""),
+                "txRate": w.get("txRate", ""),
+                "band": w.get("band", ""),
+            }
+            break
+
+    disk_free_mb = 0
+    try:
+        disk_free_mb = shutil.disk_usage(str(BASE_DIR)).free // (1024 * 1024)
+    except Exception:
+        pass
+
+    return {
+        "host": platform.node() or "itel-agent",
+        "platform": f"{platform.system()} {platform.machine()}",
+        "uptimeSec": int(time.time() - _AGENT_START_TS),
+        "pollSeconds": int(cfg.get("poll_seconds", 5)),
+        "localIp": local_ip,
+        "diskFreeMb": disk_free_mb,
+        "batteryPct": battery_pct,
+        "batteryStatus": battery_status,
+        "batteryTempC": battery_temp,
+        "plugged": plugged,
+        "wifi": self_wifi,
+        "checkedAt": datetime.now().strftime("%H:%M:%S"),
+    }
+
+
+def _evaluate_schedules(
+    client: ZTEF680Client,
+    wlan_ssids: List[Dict[str, Any]],
+    blocked_by_mac: Dict[str, Dict[str, str]],
+) -> bool:
+    """Enforce Wi-Fi SSID schedules and per-device internet Time Rules."""
+    changed = False
+    ssid_by_id = {s.get("instId"): s for s in wlan_ssids if s.get("instId")}
+
+    for ws in _SCHEDULES_CACHE.get("wifiSchedules") or []:
+        if not ws.get("enabled"):
+            continue
+        ssid_id = ws.get("ssidId")
+        s_obj = ssid_by_id.get(ssid_id)
+        if not ssid_id or not s_obj:
+            continue
+        in_win = _is_in_time_window(ws.get("start", "23:00"), ws.get("end", "07:00"), ws.get("days"))
+        mode = ws.get("mode", "off_during_window")
+        desired_enable = (not in_win) if mode == "off_during_window" else in_win
+        if bool(s_obj.get("enable")) != desired_enable:
+            try:
+                print(f"[SCHED] SSID {ssid_id} -> enable={desired_enable}")
+                client.update_ssid_settings(ssid_id, enable=desired_enable)
+                s_obj["enable"] = desired_enable
+                changed = True
+            except Exception as exc:
+                print(f"[SCHED] SSID {ssid_id} error: {exc}")
+
+    for tr in _SCHEDULES_CACHE.get("timeRules") or []:
+        if not tr.get("enabled"):
+            continue
+        mac = norm_mac(tr.get("mac", ""))
+        name = tr.get("name") or "Scheduled"
+        if not mac:
+            continue
+        in_win = _is_in_time_window(tr.get("start", "23:00"), tr.get("end", "07:00"), tr.get("days"))
+        is_blk = mac in blocked_by_mac
+        if in_win and not is_blk:
+            try:
+                print(f"[SCHED] Blocking {name} ({mac}) for scheduled window {tr.get('start')}-{tr.get('end')}")
+                res = client.block_mac(name, mac)
+                if "<IF_ERRORSTR>SUCC</IF_ERRORSTR>" in res:
+                    _SCHEDULE_BLOCKED_MACS.add(mac)
+                    changed = True
+            except Exception as exc:
+                print(f"[SCHED] Block {mac} error: {exc}")
+        elif not in_win and is_blk and mac in _SCHEDULE_BLOCKED_MACS:
+            try:
+                inst_id = blocked_by_mac[mac].get("_InstID", "")
+                if inst_id:
+                    print(f"[SCHED] Restoring {name} ({mac}) after scheduled window")
+                    res = client.unblock_mac(inst_id)
+                    if "<IF_ERRORSTR>SUCC</IF_ERRORSTR>" in res:
+                        _SCHEDULE_BLOCKED_MACS.discard(mac)
+                        changed = True
+            except Exception as exc:
+                print(f"[SCHED] Unblock {mac} error: {exc}")
+    return changed
 
 
 def load_json(path: Path) -> Any:
@@ -339,9 +521,43 @@ def _execute_commands(
                     hidden=cmd.get("hidden"),
                     essid=cmd.get("essid"),
                     max_users=cmd.get("maxUsers"),
+                    key_passphrase=cmd.get("keyPassphrase"),
                 )
                 print(f"[CMD] SSID update result: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:160]}")
                 executed_any = True
+        elif action == "set_radio_config":
+            inst_id = cmd.get("instId") or cmd.get("interface") or ""
+            if inst_id:
+                print(f"[CMD] Updating Radio {inst_id} config...")
+                res_xml = client.update_wlan_radio(
+                    inst_id,
+                    tx_power=cmd.get("txPower"),
+                    channel=cmd.get("channel"),
+                    auto_channel=cmd.get("autoChannel"),
+                    radio_status=cmd.get("radioStatus"),
+                    band_width=cmd.get("bandWidth"),
+                )
+                print(f"[CMD] Radio update result: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:160]}")
+                executed_any = True
+        elif action == "add_dhcp_static" and mac:
+            ip_addr = str(cmd.get("ip") or "").strip()
+            if ip_addr:
+                print(f"[CMD] Pinning DHCP Static {name} ({mac} -> {ip_addr})...")
+                res_xml = client.add_dhcp_static_rule(name, ip_addr, mac)
+                print(f"[CMD] DHCP Static add: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:180]}")
+                executed_any = True
+        elif action == "delete_dhcp_static":
+            inst_id = str(cmd.get("instId") or "").strip()
+            if inst_id:
+                print(f"[CMD] Deleting DHCP Static {inst_id}...")
+                res_xml = client.delete_dhcp_static_rule(inst_id)
+                print(f"[CMD] DHCP Static delete: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:160]}")
+                executed_any = True
+        elif action == "restart_agent":
+            global _PENDING_AGENT_RESTART
+            print("[CMD] Received remote restart_agent request — restarting after sync ack...")
+            _PENDING_AGENT_RESTART = True
+            executed_any = True
         elif action == "set_wlan_acl_policy":
             iface = cmd.get("interface") or cmd.get("instId") or ""
             policy = str(cmd.get("aclPolicy") or "Disabled")
@@ -390,7 +606,7 @@ def _refresh_payload_after_commands(
     payload: Dict[str, Any],
     client: ZTEF680Client,
 ) -> None:
-    global _LAST_WLAN_ACL, _LAST_WLAN_SSIDS
+    global _LAST_WLAN_ACL, _LAST_WLAN_SSIDS, _LAST_WLAN_RADIOS, _LAST_DHCP_STATIC
     new_filters = client.get_mac_filters()
     new_blk_macs = {norm_mac(r.get("SrcMacAddr", "")): r for r in new_filters if r.get("SrcMacAddr")}
     payload["blockedRules"] = [
@@ -415,6 +631,27 @@ def _refresh_payload_after_commands(
         ssids_with_policy = _fetch_wlan_ssids_with_policy(client)
         _LAST_WLAN_SSIDS = ssids_with_policy
         payload["wlanSsids"] = ssids_with_policy
+    except Exception:
+        pass
+    try:
+        radios = client.get_wlan_radios()
+        _LAST_WLAN_RADIOS = radios
+        payload["wlanRadios"] = radios
+    except Exception:
+        pass
+    try:
+        static_rules = client.get_dhcp_static_rules()
+        _LAST_DHCP_STATIC = [
+            {
+                "instId": r.get("_InstID", ""),
+                "name": r.get("Name", ""),
+                "ip": r.get("IPAddr", ""),
+                "mac": norm_mac(r.get("MACAddr", "")),
+            }
+            for r in static_rules
+            if r.get("IPAddr")
+        ]
+        payload["dhcpStaticRules"] = _LAST_DHCP_STATIC
     except Exception:
         pass
     payload["bannedIdentities"] = list(_IDENTITY_ENGINE.banned.values())
@@ -621,6 +858,23 @@ def run_once(
             pass
         try:
             _LAST_PORT_MIRROR = client.get_port_mirror_status()
+        except Exception:
+            pass
+        try:
+            _LAST_WLAN_RADIOS = client.get_wlan_radios()
+        except Exception:
+            pass
+        try:
+            _LAST_DHCP_STATIC = [
+                {
+                    "instId": r.get("_InstID", ""),
+                    "name": r.get("Name", ""),
+                    "ip": r.get("IPAddr", ""),
+                    "mac": norm_mac(r.get("MACAddr", "")),
+                }
+                for r in client.get_dhcp_static_rules()
+                if r.get("IPAddr") or r.get("MACAddr")
+            ]
         except Exception:
             pass
         try:
@@ -1314,6 +1568,24 @@ def run_once(
         "dest": port_mirror_raw.get("MirrorDest", ""),
     }
 
+    try:
+        if _evaluate_schedules(client, wlan_ssids, blocked_by_mac):
+            blocked_raw = client.get_blocked_macs()
+            blocked_by_mac = {
+                norm_mac(b.get("SrcMac", "")): b for b in blocked_raw if b.get("SrcMac")
+            }
+            blocked_rules = [
+                {
+                    "instId": b.get("_InstID", ""),
+                    "name": b.get("Name", ""),
+                    "mac": norm_mac(b.get("SrcMac", "")),
+                }
+                for b in blocked_raw
+                if b.get("SrcMac")
+            ]
+    except Exception as exc:
+        print(f"[SCHED] Evaluation error: {exc}")
+
     payload = {
         "updatedAt": now_iso,
         "totalKnown": len(device_states),
@@ -1326,6 +1598,8 @@ def run_once(
         "wlanAclRules": wlan_acl_rules,
         "bannedIdentities": list(_IDENTITY_ENGINE.banned.values()),
         "wlanSsids": wlan_ssids,
+        "wlanRadios": _LAST_WLAN_RADIOS,
+        "dhcpStaticRules": _LAST_DHCP_STATIC,
         "dhcpLeases": dhcp_leases,
         "portMirror": port_mirror,
         "lanPorts": lan_ports,
@@ -1334,6 +1608,7 @@ def run_once(
         "rogueDhcp": _LAST_ROGUE_CHECK,
         "diagnostics": _LAST_WAN_DIAG,
         "correlationInsights": correlation_insights,
+        "agentHealth": _collect_agent_health(wifi_clients, cfg),
         "alerts": alerts,
     }
     if router_health:
@@ -1382,6 +1657,10 @@ def run_once(
                     resp_json.get("deviceMeta"),
                     resp_json.get("addedDevices"),
                 )
+                if "wifiSchedules" in resp_json or "timeRules" in resp_json:
+                    _SCHEDULES_CACHE["wifiSchedules"] = resp_json.get("wifiSchedules") or []
+                    _SCHEDULES_CACHE["timeRules"] = resp_json.get("timeRules") or []
+                    _save_schedules_cache(_SCHEDULES_CACHE)
             else:
                 print(f"[API] Sync error ({target_url}) {res.status_code}: {res.text[:200]}")
         except Exception as exc:
@@ -1401,6 +1680,10 @@ def run_once(
                     )
                 except Exception as exc:
                     print(f"[API] Post-command sync failed ({target_url}): {exc}")
+
+    if _PENDING_AGENT_RESTART:
+        print("[CMD] Exiting process so watchdog restarts agent cleanly...")
+        sys.exit(0)
 
     print(
         f"[{datetime.now().strftime('%H:%M:%S')}] "

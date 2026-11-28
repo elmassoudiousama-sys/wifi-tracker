@@ -526,8 +526,9 @@ class ZTEF680Client:
         hidden: Optional[bool] = None,
         essid: Optional[str] = None,
         max_users: Optional[int] = None,
+        key_passphrase: Optional[str] = None,
     ) -> str:
-        """Update SSID Enable, Isolation, Hidden, ESSID, or MaxUserNum on ZTE F680."""
+        """Update SSID Enable, Isolation, Hidden, ESSID, MaxUserNum, or WPA PSK on ZTE F680."""
         params: Dict[str, Any] = {
             "IF_ACTION": "Apply",
             "_InstID": inst_id,
@@ -543,7 +544,81 @@ class ZTEF680Client:
         if max_users is not None:
             clamped = max(1, min(64, int(max_users)))
             params["MaxUserNum"] = str(clamped)
+        if key_passphrase is not None and len(str(key_passphrase)) >= 8:
+            params["PSK_InstID"] = f"{inst_id}.PSK1"
+            params["KeyPassphrase"] = str(key_passphrase)[:63]
         return self._post_signed("wlan_wlansssidconf_lua.lua", params, view_tag="wlanBasic")
+
+    def get_wlan_radios(self) -> List[Dict[str, Any]]:
+        """Fetch 2.4GHz and 5GHz radio settings (TxPower, Channel, BandWidth, RadioStatus)."""
+        xml_text = self._get_xml("?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua", view_tag="wlanBasic")
+        radios: List[Dict[str, Any]] = []
+        for r in _parse_instances(xml_text, "OBJ_WLANSETTING_ID"):
+            radios.append(
+                {
+                    "instId": r.get("_InstID", ""),
+                    "band": r.get("Band", ""),
+                    "channel": r.get("Channel", "0"),
+                    "autoChannel": r.get("AutoChannelEnabled", "0") == "1",
+                    "txPower": r.get("TxPower", "100%"),
+                    "bandWidth": r.get("BandWidth", "20MHz"),
+                    "radioStatus": r.get("RadioStatus", "1") == "1",
+                    "standard": r.get("Standard", ""),
+                }
+            )
+        return radios
+
+    def update_wlan_radio(
+        self,
+        inst_id: str,
+        tx_power: Optional[str] = None,
+        channel: Optional[str] = None,
+        auto_channel: Optional[bool] = None,
+        radio_status: Optional[bool] = None,
+        band_width: Optional[str] = None,
+    ) -> str:
+        """Update TxPower, Channel, AutoChannelEnabled, RadioStatus, or BandWidth on a Wi-Fi radio."""
+        params: Dict[str, Any] = {
+            "IF_ACTION": "Apply",
+            "_InstID": inst_id,
+        }
+        if tx_power is not None:
+            params["TxPower"] = str(tx_power)
+        if auto_channel is not None:
+            params["AutoChannelEnabled"] = "1" if auto_channel else "0"
+        if channel is not None and not auto_channel:
+            params["Channel"] = str(channel)
+        if radio_status is not None:
+            params["RadioStatus"] = "1" if radio_status else "0"
+        if band_width is not None:
+            params["BandWidth"] = str(band_width)
+        return self._post_signed("wlan_wlanbasicadconf_lua.lua", params, view_tag="wlanBasic")
+
+    def add_dhcp_static_rule(self, name: str, ip_addr: str, mac_addr: str) -> str:
+        """Pin a MAC address to a static IP inside ZTE F680 DHCP Static Bindings."""
+        clean_name = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:28] or "StaticDevice"
+        return self._post_signed(
+            "Localnet_LanMgrIpv4_DHCPStaticRule_lua.lua",
+            {
+                "IF_ACTION": "Apply",
+                "_InstID": "-1",
+                "Name": clean_name,
+                "IPAddr": ip_addr.strip(),
+                "MACAddr": mac_addr.strip().lower(),
+            },
+            view_tag="lanMgrIpv4",
+        )
+
+    def delete_dhcp_static_rule(self, inst_id: str) -> str:
+        """Delete a DHCP Static Binding by its _InstID."""
+        return self._post_signed(
+            "Localnet_LanMgrIpv4_DHCPStaticRule_lua.lua",
+            {
+                "IF_ACTION": "Delete",
+                "_InstID": inst_id,
+            },
+            view_tag="lanMgrIpv4",
+        )
 
     def set_port_mirror(
         self,

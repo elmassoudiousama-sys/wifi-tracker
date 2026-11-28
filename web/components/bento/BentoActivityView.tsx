@@ -4,10 +4,15 @@ import React from "react";
 import { useDashboard } from "@/features/dashboard/DashboardContext";
 
 export function BentoActivityView() {
-  const { state, clearAlerts } = useDashboard();
+  const { state, clearAlerts, historyArchive, fetchHistoryArchive, password, sendCommand } =
+    useDashboard();
 
   const blackouts = state?.blackoutHistory || [];
   const alerts = state?.alerts || [];
+  const ah = state?.agentHealth;
+  const dailyPorts = historyArchive?.dailyPorts || [];
+  const monthlyBlackouts = historyArchive?.monthlyBlackouts || [];
+  const maxDailyGb = Math.max(0.01, ...dailyPorts.map((d) => d.totalGb || 0));
 
   return (
     <div className="flex flex-col gap-5">
@@ -28,6 +33,71 @@ export function BentoActivityView() {
             مسح كل التنبيهات
           </button>
         </div>
+      </div>
+
+      {/* 1.5 Phone Agent Health (itel) Card */}
+      <div className="bento-card bg-[#14121F] text-white flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#D7F25C] animate-live-dot" />
+              <h3 className="text-[18px] font-[900]">صحة هاتف المراقبة (itel Agent)</h3>
+            </div>
+            <p className="text-[12px] font-[600] text-white/70 mt-0.5">
+              مراقبة حالة السكربت، المساحة، اتصال الويفي، وإعادة التشغيل عن بُعد
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => sendCommand("restart_agent", "AGENT", "itel Agent")}
+            className="bg-[#D7F25C] hover:bg-[#cbf03e] text-[#14121F] text-[12px] font-[900] px-4 py-2 rounded-[999px] cursor-pointer flex-shrink-0"
+          >
+            🔄 إعادة تشغيل السكربت (Restart Agent)
+          </button>
+        </div>
+
+        {!ah ? (
+          <div className="py-4 text-center text-[12px] font-[700] text-white/60 bg-white/5 rounded-[14px]">
+            في انتظار بيانات صحة الهاتف من أول مزامنة...
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="bg-white/10 p-3 rounded-[14px]">
+              <span className="text-[10px] font-[700] text-white/60 block">مدة تشغيل السكربت</span>
+              <span className="text-[14px] font-[900] ltr-num">
+                {ah.uptimeSec >= 3600
+                  ? `${Math.floor(ah.uptimeSec / 3600)}h ${Math.floor((ah.uptimeSec % 3600) / 60)}m`
+                  : `${Math.floor(ah.uptimeSec / 60)}m ${ah.uptimeSec % 60}s`}
+              </span>
+            </div>
+            <div className="bg-white/10 p-3 rounded-[14px]">
+              <span className="text-[10px] font-[700] text-white/60 block">المساحة الحرة</span>
+              <span className="text-[14px] font-[900] ltr-num">{ah.diskFreeMb} MB</span>
+            </div>
+            <div className="bg-white/10 p-3 rounded-[14px]">
+              <span className="text-[10px] font-[700] text-white/60 block">IP الهاتف</span>
+              <span className="text-[13px] font-[900] ltr-num">{ah.localIp || "--"}</span>
+            </div>
+            <div className="bg-white/10 p-3 rounded-[14px]">
+              <span className="text-[10px] font-[700] text-white/60 block">إشارة Wi-Fi الهاتف</span>
+              <span className="text-[13px] font-[900] ltr-num">
+                {ah.wifi?.rssi ? `${ah.wifi.rssi} dBm` : "--"}
+              </span>
+            </div>
+            <div className="bg-white/10 p-3 rounded-[14px]">
+              <span className="text-[10px] font-[700] text-white/60 block">البطارية</span>
+              <span className="text-[13px] font-[900] ltr-num">
+                {ah.batteryPct !== null && ah.batteryPct !== undefined
+                  ? `${ah.batteryPct}% ${ah.plugged ? "⚡" : ""}`
+                  : "بدون صلاحية"}
+              </span>
+            </div>
+            <div className="bg-white/10 p-3 rounded-[14px]">
+              <span className="text-[10px] font-[700] text-white/60 block">آخر فحص</span>
+              <span className="text-[13px] font-[900] ltr-num">{ah.checkedAt}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 2. Grid of 2 Cards: Blackouts & Alerts */}
@@ -138,6 +208,78 @@ export function BentoActivityView() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* 3. Neon 31-Day Port Usage & Monthly Outage Archive */}
+      <div className="bento-card bg-white text-[#14121F] flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[18px] font-[900]">أرشيف الاستهلاك والانقطاعات في Neon (31 يوماً)</h3>
+            <p className="text-[12px] font-[600] text-[#6B6880]">
+              الاستهلاك اليومي للمنافذ (GB) وسجل الانقطاعات الشهري المحفوظ في قاعدة البيانات
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => fetchHistoryArchive(password)}
+            className="btn-outline px-4 py-1.5 rounded-[999px] text-[11.5px] font-[800] cursor-pointer"
+          >
+            تحديث الأرشيف ↻
+          </button>
+        </div>
+
+        {dailyPorts.length === 0 ? (
+          <div className="py-6 text-center text-[12px] font-[700] text-[#6B6880] bg-[#F6F6FA] rounded-[14px]">
+            يتم تجميع الاستهلاك اليومي للمنافذ كل 5 دقائق — سيظهر الرسم البياني هنا تلقائياً
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5">
+            {dailyPorts.slice(-14).map((day) => {
+              const pct = Math.max(8, Math.round(((day.totalGb || 0) / maxDailyGb) * 100));
+              return (
+                <div
+                  key={day.date}
+                  className="p-2.5 rounded-[14px] bg-[#F6F6FA] border border-[#EEF0F5] flex flex-col justify-between gap-2"
+                >
+                  <div className="h-16 flex items-end">
+                    <div
+                      style={{ height: `${pct}%` }}
+                      className="w-full rounded-[8px] bg-[#5B3DF5] transition-all"
+                      title={`${day.totalGb.toFixed(2)} GB`}
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[12px] font-[900] text-[#14121F] ltr-num block">
+                      {day.totalGb.toFixed(2)} GB
+                    </span>
+                    <span className="text-[10px] font-[700] text-[#6B6880] ltr-num block">
+                      {day.date.slice(5)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {monthlyBlackouts.length > 0 && (
+          <div className="pt-3 border-t border-[#EEF0F5]">
+            <h4 className="text-[13px] font-[800] text-[#6B6880] mb-2">
+              أرشيف الانقطاعات المحفوظ ({monthlyBlackouts.length})
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-48 overflow-y-auto">
+              {monthlyBlackouts.slice(0, 12).map((b, idx) => (
+                <div
+                  key={`${b.mac}-${b.startedAt}-${idx}`}
+                  className="p-2.5 rounded-[12px] bg-[#F6F6FA] flex items-center justify-between text-[11.5px]"
+                >
+                  <span className="font-[800]">{b.name || b.mac}</span>
+                  <span className="ltr-num text-[#6B6880]">{b.startedAt}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

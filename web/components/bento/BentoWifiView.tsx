@@ -13,6 +13,13 @@ export function BentoWifiView() {
   const [editingSsidId, setEditingSsidId] = useState<string | null>(null);
   const [editEssid, setEditEssid] = useState<string>("");
   const [editMaxUsers, setEditMaxUsers] = useState<number>(32);
+  const [editPassphrase, setEditPassphrase] = useState<string>("");
+  const [pskError, setPskError] = useState<string>("");
+
+  const [schedSsidId, setSchedSsidId] = useState<string>("DEV.WIFI.AP1");
+  const [schedStart, setSchedStart] = useState<string>("23:00");
+  const [schedEnd, setSchedEnd] = useState<string>("07:00");
+  const [schedMode, setSchedMode] = useState<"off_during_window" | "on_during_window">("off_during_window");
 
   const [managedSsidId, setManagedSsidId] = useState<string | null>(null);
   const [pendingWhitelistSsidId, setPendingWhitelistSsidId] = useState<string | null>(null);
@@ -35,6 +42,8 @@ export function BentoWifiView() {
   }, [wifiClients]);
 
   const wlanSsids = state?.wlanSsids || [];
+  const wlanRadios = state?.wlanRadios || [];
+  const wifiSchedules = state?.wifiSchedules || [];
   const wlanAclRules = state?.wlanAclRules || [];
   const bannedIdentities = state?.bannedIdentities || [];
 
@@ -126,16 +135,26 @@ export function BentoWifiView() {
     setEditingSsidId(s.instId);
     setEditEssid(s.essid || s.alias);
     setEditMaxUsers(s.maxUsers || 32);
+    setEditPassphrase("");
+    setPskError("");
   };
 
   const handleSaveSsidEdit = async (s: WlanSsidConfig) => {
     const cleanName = editEssid.trim();
     if (!cleanName) return;
+    const cleanPsk = editPassphrase.trim();
+    if (cleanPsk.length > 0 && (cleanPsk.length < 8 || cleanPsk.length > 63)) {
+      setPskError("كلمة السر يجب أن تكون بين 8 و 63 حرفاً");
+      return;
+    }
+    setPskError("");
     await sendCommand("set_ssid_config", s.instId, cleanName, s.instId, {
       essid: cleanName,
       maxUsers: editMaxUsers,
+      ...(cleanPsk.length >= 8 ? { keyPassphrase: cleanPsk } : {}),
     });
     setEditingSsidId(null);
+    setEditPassphrase("");
   };
 
   const handleAddManualAcl = async (e: React.FormEvent) => {
@@ -390,7 +409,7 @@ export function BentoWifiView() {
                       </button>
                     </div>
 
-                    {/* Inline Edit ESSID & MaxUsers */}
+                    {/* Inline Edit ESSID, MaxUsers & Wi-Fi Password */}
                     {isEditing && (
                       <div className="mb-3 p-2.5 rounded-[14px] bg-white border border-[#E2E0EE] flex flex-col gap-2">
                         <input
@@ -401,6 +420,20 @@ export function BentoWifiView() {
                           maxLength={32}
                           className="w-full h-8 px-2.5 rounded-[10px] bg-[#F6F6FA] border border-[#E2E0EE] text-[12px] font-[700] outline-none focus:border-[#5B3DF5]"
                         />
+                        <input
+                          type="password"
+                          value={editPassphrase}
+                          onChange={(e) => {
+                            setEditPassphrase(e.target.value);
+                            if (pskError) setPskError("");
+                          }}
+                          placeholder="كلمة سر جديدة (اختياري، 8+ أحرف)..."
+                          maxLength={63}
+                          className="w-full h-8 px-2.5 rounded-[10px] bg-[#F6F6FA] border border-[#E2E0EE] text-[12px] font-[700] outline-none focus:border-[#5B3DF5]"
+                        />
+                        {pskError && (
+                          <span className="text-[10.5px] font-[800] text-[#FF7A45]">{pskError}</span>
+                        )}
                         <div className="flex items-center gap-2">
                           <label className="text-[11px] font-[700] text-[#6B6880] whitespace-nowrap">
                             أقصى عدد:
@@ -743,6 +776,258 @@ export function BentoWifiView() {
           )}
         </div>
       )}
+
+      {/* 1.7 Radio Control (TX Power & Channel) + Wi-Fi Schedule */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Radio Control Card */}
+        <div className="bento-card bg-white text-[#14121F] flex flex-col gap-3">
+          <div>
+            <h2 className="text-[18px] font-[900]">إعدادات الراديو وقوة الإشارة (TX Power & Channel)</h2>
+            <p className="text-[12px] font-[600] text-[#6B6880]">
+              تخفيض قوة الإشارة لتقليص مدى الويفي أو تغيير القناة لتفادي التشويش
+            </p>
+          </div>
+          {wlanRadios.length === 0 ? (
+            <div className="py-6 text-center text-[12px] font-[700] text-[#6B6880] bg-[#F6F6FA] rounded-[14px]">
+              في انتظار بيانات الراديو من هاتف المراقبة...
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {wlanRadios.map((rad) => {
+                const is5G = (rad.band || "").includes("5G");
+                const channels = is5G
+                  ? ["36", "40", "44", "48", "52", "56", "60", "64", "100", "149", "153", "157", "161"]
+                  : ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"];
+                return (
+                  <div
+                    key={rad.instId}
+                    className="p-3.5 rounded-[16px] bg-[#F6F6FA] border border-[#EEF0F5] flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[11px] font-[900] px-2.5 py-0.5 rounded-[999px] ${
+                            is5G ? "bg-[#5B3DF5] text-white" : "bg-[#14121F] text-white"
+                          }`}
+                        >
+                          {rad.band || rad.instId}
+                        </span>
+                        <span className="text-[11.5px] font-[700] text-[#6B6880] ltr-num">
+                          {rad.autoChannel ? "Auto" : `Ch ${rad.channel}`} · {rad.txPower}% · {rad.bandWidth || "Auto"}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendCommand("set_radio_config", rad.instId, rad.band || rad.instId, rad.instId, {
+                            radioStatus: !rad.radioStatus,
+                          })
+                        }
+                        className={`text-[11px] font-[800] px-3 py-1 rounded-[999px] cursor-pointer ${
+                          rad.radioStatus
+                            ? "bg-[#E5F8D0] text-[#2F6B0F]"
+                            : "bg-[#14121F] text-white"
+                        }`}
+                      >
+                        {rad.radioStatus ? "الراديو شغال ✓" : "الراديو مطفي"}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {/* TX Power Pills */}
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10.5px] font-[800] text-[#6B6880]">قوة البث (TX Power):</span>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {["20", "40", "60", "80", "100"].map((pwr) => (
+                            <button
+                              key={pwr}
+                              type="button"
+                              onClick={() =>
+                                sendCommand("set_radio_config", rad.instId, rad.band || rad.instId, rad.instId, {
+                                  txPower: pwr,
+                                })
+                              }
+                              className={`px-2 py-1 rounded-[8px] text-[10.5px] font-[900] ltr-num cursor-pointer ${
+                                String(rad.txPower) === pwr
+                                  ? "bg-[#5B3DF5] text-white"
+                                  : "bg-white text-[#14121F] border border-[#E2E0EE]"
+                              }`}
+                            >
+                              {pwr}%
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Channel Selector */}
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10.5px] font-[800] text-[#6B6880]">القناة (Channel):</span>
+                        <select
+                          value={rad.autoChannel ? "auto" : String(rad.channel || "1")}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (v === "auto") {
+                              sendCommand("set_radio_config", rad.instId, rad.band || rad.instId, rad.instId, {
+                                autoChannel: true,
+                              });
+                            } else {
+                              sendCommand("set_radio_config", rad.instId, rad.band || rad.instId, rad.instId, {
+                                autoChannel: false,
+                                channel: v,
+                              });
+                            }
+                          }}
+                          className="h-8 px-2.5 rounded-[10px] bg-white border border-[#E2E0EE] text-[11.5px] font-[800] ltr-num outline-none"
+                        >
+                          <option value="auto">تلقائي (Auto)</option>
+                          {channels.map((ch) => (
+                            <option key={ch} value={ch}>
+                              Channel {ch}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Wi-Fi Schedule Card */}
+        <div className="bento-card bg-white text-[#14121F] flex flex-col gap-3">
+          <div>
+            <h2 className="text-[18px] font-[900]">جدولة الويفي التلقائية (Wi-Fi Schedule)</h2>
+            <p className="text-[12px] font-[600] text-[#6B6880]">
+              برمجة أي شبكة ويفي (الضيوف أو الدراري) باش تطفى وتشعل بوحدها يومياً
+            </p>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const targetSsid = wlanSsids.find((s) => s.instId === schedSsidId);
+              await sendCommand("save_wifi_schedule", schedSsidId, targetSsid?.essid || schedSsidId, undefined, {
+                schedule: {
+                  ssidId: schedSsidId,
+                  ssidName: targetSsid?.essid || targetSsid?.alias || schedSsidId,
+                  start: schedStart,
+                  end: schedEnd,
+                  mode: schedMode,
+                  enabled: true,
+                },
+              });
+            }}
+            className="p-3 rounded-[16px] bg-[#F6F6FA] border border-[#EEF0F5] flex flex-col gap-2"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <select
+                value={schedSsidId}
+                onChange={(e) => setSchedSsidId(e.target.value)}
+                className="h-8 px-2.5 rounded-[10px] bg-white border border-[#E2E0EE] text-[11.5px] font-[800] outline-none"
+              >
+                {(wlanSsids.length > 0
+                  ? wlanSsids
+                  : [{ instId: "DEV.WIFI.AP1", essid: "Wi-Fi 1", alias: "SSID1" }]
+                ).map((s) => (
+                  <option key={s.instId} value={s.instId}>
+                    {s.essid || s.alias} ({s.instId})
+                  </option>
+                ))}
+              </select>
+              <select
+                value={schedMode}
+                onChange={(e) =>
+                  setSchedMode(e.target.value === "on_during_window" ? "on_during_window" : "off_during_window")
+                }
+                className="h-8 px-2.5 rounded-[10px] bg-white border border-[#E2E0EE] text-[11.5px] font-[800] outline-none"
+              >
+                <option value="off_during_window">إطفاء الشبكة في هاد الوقت</option>
+                <option value="on_during_window">تشغيل الشبكة فقط في هاد الوقت</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-[800] text-[#6B6880]">من:</span>
+              <input
+                type="time"
+                value={schedStart}
+                onChange={(e) => setSchedStart(e.target.value)}
+                className="h-8 px-2 rounded-[10px] bg-white border border-[#E2E0EE] text-[11.5px] font-[800] ltr-num"
+              />
+              <span className="text-[11px] font-[800] text-[#6B6880]">إلى:</span>
+              <input
+                type="time"
+                value={schedEnd}
+                onChange={(e) => setSchedEnd(e.target.value)}
+                className="h-8 px-2 rounded-[10px] bg-white border border-[#E2E0EE] text-[11.5px] font-[800] ltr-num"
+              />
+              <button
+                type="submit"
+                className="mr-auto h-8 px-4 rounded-[999px] bg-[#5B3DF5] hover:bg-[#492ed4] text-white text-[11.5px] font-[800] cursor-pointer"
+              >
+                + إضافة جدولة
+              </button>
+            </div>
+          </form>
+
+          {wifiSchedules.length === 0 ? (
+            <div className="py-5 text-center text-[12px] font-[700] text-[#6B6880] bg-[#F6F6FA] rounded-[14px]">
+              ما كاينا حتى جدولة مفعلة حالياً
+            </div>
+          ) : (
+            <div className="divide-y divide-[#EEF0F5] max-h-56 overflow-y-auto">
+              {wifiSchedules.map((ws) => (
+                <div key={ws.id} className="py-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[12.5px] font-[900]">{ws.ssidName || ws.ssidId}</span>
+                      <span
+                        className={`text-[10px] font-[900] px-2 py-0.5 rounded-[999px] ${
+                          ws.mode === "off_during_window"
+                            ? "bg-[#FFF1EA] text-[#FF7A45]"
+                            : "bg-[#E5F8D0] text-[#2F6B0F]"
+                        }`}
+                      >
+                        {ws.mode === "off_during_window" ? "إطفاء" : "تشغيل"}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-[700] text-[#6B6880] ltr-num">
+                      {ws.start} → {ws.end}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sendCommand("save_wifi_schedule", ws.ssidId, ws.ssidName || ws.ssidId, undefined, {
+                          schedule: { ...ws, enabled: !ws.enabled },
+                        })
+                      }
+                      className={`text-[10.5px] font-[800] px-2.5 py-1 rounded-[999px] cursor-pointer ${
+                        ws.enabled ? "bg-[#E5F8D0] text-[#2F6B0F]" : "bg-[#F6F6FA] text-[#6B6880]"
+                      }`}
+                    >
+                      {ws.enabled ? "مفعل" : "موقوف"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sendCommand("delete_wifi_schedule", ws.ssidId, ws.ssidName || ws.ssidId, undefined, {
+                          scheduleId: ws.id,
+                        })
+                      }
+                      className="text-[10.5px] font-[800] px-2.5 py-1 rounded-[999px] bg-[#14121F] text-white cursor-pointer"
+                    >
+                      حذف
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* 2. Wifi Clients Table */}
       <div className="bento-card bg-white text-[#14121F] overflow-x-auto">
