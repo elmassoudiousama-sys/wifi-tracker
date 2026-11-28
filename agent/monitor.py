@@ -2,13 +2,98 @@
 
 import json
 import re
+import socket
+import struct
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import requests
+
+# Fallback DNS resolver for Android/Termux when Bionic netd temporarily fails
+_ORIG_GETADDRINFO = socket.getaddrinfo
+_DNS_CACHE: Dict[str, Tuple[str, float]] = {}
+
+
+def _udp_dns_a_lookup(hostname: str) -> Optional[str]:
+    now = time.time()
+    cached = _DNS_CACHE.get(hostname)
+    if cached and (now - cached[1]) < 300:
+        return cached[0]
+
+    qname = b"".join(
+        bytes([len(part)]) + part.encode("ascii")
+        for part in hostname.strip(".").split(".")
+        if part
+    ) + b"\x00"
+    txid = int(now * 1000) & 0xFFFF
+    query = struct.pack(">HHHHHH", txid, 0x0100, 1, 0, 0, 0) + qname + struct.pack(">HH", 1, 1)
+
+    for dns_ip in ("8.8.8.8", "1.1.1.1", "8.8.4.4"):
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(2.0)
+            sock.sendto(query, (dns_ip, 53))
+            resp, _ = sock.recvfrom(1024)
+            if len(resp) < 12 or struct.unpack(">H", resp[:2])[0] != txid:
+                continue
+            qdcount, ancount = struct.unpack(">HH", resp[4:8])
+            pos = 12
+            for _ in range(qdcount):
+                while pos < len(resp):
+                    ln = resp[pos]
+                    if ln == 0:
+                        pos += 1
+                        break
+                    if (ln & 0xC0) == 0xC0:
+                        pos += 2
+                        break
+                    pos += 1 + ln
+                pos += 4
+            for _ in range(ancount):
+                if pos >= len(resp):
+                    break
+                if (resp[pos] & 0xC0) == 0xC0:
+                    pos += 2
+                else:
+                    while pos < len(resp) and resp[pos] != 0:
+                        pos += 1 + resp[pos]
+                    pos += 1
+                if pos + 10 > len(resp):
+                    break
+                rtype, _rclass, _ttl, rdlen = struct.unpack(">HHIH", resp[pos : pos + 10])
+                pos += 10
+                if rtype == 1 and rdlen == 4 and pos + 4 <= len(resp):
+                    ip_str = socket.inet_ntoa(resp[pos : pos + 4])
+                    _DNS_CACHE[hostname] = (ip_str, now)
+                    return ip_str
+                pos += rdlen
+        except Exception:
+            pass
+        finally:
+            if sock:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+    return None
+
+
+def _getaddrinfo_with_fallback(host: Any, port: Any, family: int = 0, type: int = 0, proto: int = 0, flags: int = 0):
+    try:
+        return _ORIG_GETADDRINFO(host, port, family, type, proto, flags)
+    except socket.gaierror:
+        if isinstance(host, str) and not re.match(r"^\d+\.\d+\.\d+\.\d+$", host):
+            ip_str = _udp_dns_a_lookup(host)
+            if ip_str:
+                return _ORIG_GETADDRINFO(ip_str, port, family, type, proto, flags)
+        raise
+
+
+socket.getaddrinfo = _getaddrinfo_with_fallback
 
 from scanner import (
     check_rogue_network,
