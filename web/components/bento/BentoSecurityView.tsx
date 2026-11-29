@@ -494,13 +494,14 @@ export function BentoSecurityView() {
             placeholder="اسم الجهاز..."
             className="h-9 px-3 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[700] w-[130px]"
           />
+          <span className="text-[11px] font-[800] text-[#6B6880]">من:</span>
           <input
             type="time"
             value={trStart}
             onChange={(e) => setTrStart(e.target.value)}
             className="h-9 px-2 rounded-[10px] bg-white border border-[#E2E0EE] text-[12px] font-[800] ltr-num"
           />
-          <span className="text-[11px] font-[800] text-[#6B6880]">→</span>
+          <span className="text-[11px] font-[800] text-[#6B6880]">إلى:</span>
           <input
             type="time"
             value={trEnd}
