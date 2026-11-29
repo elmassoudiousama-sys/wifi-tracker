@@ -10,6 +10,10 @@ export function BentoActivityView() {
   const blackouts = state?.blackoutHistory || [];
   const alerts = state?.alerts || [];
   const ah = state?.agentHealth;
+  const syncAgeSec = state?.updatedAt
+    ? Math.max(0, Math.floor((Date.now() - Date.parse(state.updatedAt)) / 1000))
+    : null;
+  const isAgentOnline = syncAgeSec !== null && syncAgeSec <= 45;
   const dailyPorts = historyArchive?.dailyPorts || [];
   const monthlyBlackouts = historyArchive?.monthlyBlackouts || [];
   const maxDailyGb = Math.max(0.01, ...dailyPorts.map((d) => d.totalGb || 0));
@@ -39,9 +43,26 @@ export function BentoActivityView() {
       <div className="bento-card bg-[#14121F] text-white flex flex-col gap-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#D7F25C] animate-live-dot" />
+            <div className="flex items-center gap-2 flex-wrap">
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  isAgentOnline ? "bg-[#22C55E] animate-live-dot" : "bg-[#EF4444]"
+                }`}
+              />
               <h3 className="text-[18px] font-[900]">صحة هاتف المراقبة (itel Agent)</h3>
+              <span
+                className={`text-[10.5px] font-[900] px-2.5 py-0.5 rounded-[999px] ${
+                  isAgentOnline
+                    ? "bg-[#E5F8D0] text-[#2F6B0F]"
+                    : "bg-[#FF7A45] text-white"
+                }`}
+              >
+                {isAgentOnline
+                  ? "متصل بالموقع الآن ✓"
+                  : syncAgeSec === null
+                  ? "غير متصل"
+                  : `منقطع منذ ${syncAgeSec < 60 ? `${syncAgeSec}ث` : `${Math.floor(syncAgeSec / 60)}د`}`}
+              </span>
             </div>
             <p className="text-[12px] font-[600] text-white/70 mt-0.5">
               مراقبة حالة السكربت، المساحة، اتصال الويفي، وإعادة التشغيل عن بُعد

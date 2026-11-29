@@ -25,6 +25,7 @@ agent/__pycache__/
 *.pyc
 
 # Scratch & local helper scripts
+backups/
 scratch/
 read.py
 .DS_Store

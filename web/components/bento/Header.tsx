@@ -19,6 +19,7 @@ export function Header() {
   } = useDashboard();
 
   const [clock, setClock] = useState<string>("23:14:35");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [isScanning, setIsScanning] = useState(false);
 
   // Keep clock ticking every second
@@ -26,12 +27,27 @@ export function Header() {
     const pad = (n: number) => n.toString().padStart(2, "0");
     const updateTime = () => {
       const now = new Date();
+      setNowMs(now.getTime());
       setClock(`${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`);
     };
     updateTime();
     const interval = setInterval(updateTime, 1000);
     return () => clearInterval(interval);
   }, []);
+
+  const syncAgeSec = state?.updatedAt
+    ? Math.max(0, Math.floor((nowMs - Date.parse(state.updatedAt)) / 1000))
+    : null;
+  const isPhoneOnline = syncAgeSec !== null && syncAgeSec <= 45;
+  const isPhoneDelayed = syncAgeSec !== null && syncAgeSec > 45 && syncAgeSec <= 120;
+  const syncAgeLabel =
+    syncAgeSec === null
+      ? "لا توجد بيانات"
+      : syncAgeSec < 60
+      ? `${syncAgeSec}ث`
+      : syncAgeSec < 3600
+      ? `${Math.floor(syncAgeSec / 60)}د`
+      : `${Math.floor(syncAgeSec / 3600)}س`;
 
   const totalSecurityCount = (unknownDevices?.length || 0) + (blockedRules?.length || 0);
   const totalActivityCount =
@@ -135,13 +151,38 @@ export function Header() {
         })}
       </nav>
 
-      {/* Left / End (RTL): Live clock pill + Deep scan button */}
+      {/* Left / End (RTL): Phone connection status pill + Deep scan button */}
       <div className="flex items-center gap-3 w-full lg:w-auto justify-end flex-shrink-0">
-        <div className="bg-white px-4 py-2.5 rounded-[999px] flex items-center gap-2 text-[#14121F] font-[800] text-[13px] sm:text-[14px]">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E] animate-live-dot flex-shrink-0" />
-          <span>مباشر</span>
-          <span className="ltr-num font-[800]">{clock}</span>
-        </div>
+        <button
+          type="button"
+          onClick={() => setView("activity")}
+          title={state?.updatedAt ? `آخر مزامنة: ${state.updatedAt}` : "في انتظار مزامنة الهاتف"}
+          className={`px-4 py-2.5 rounded-[999px] flex items-center gap-2 font-[800] text-[12.5px] sm:text-[13.5px] cursor-pointer transition-colors ${
+            isPhoneOnline
+              ? "bg-white text-[#14121F]"
+              : isPhoneDelayed
+              ? "bg-[#FFF7E6] text-[#B45309] border border-[#FCD34D]"
+              : "bg-[#FFF1EA] text-[#C2410C] border border-[#FF7A45]/40"
+          }`}
+        >
+          <span
+            className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+              isPhoneOnline
+                ? "bg-[#22C55E] animate-live-dot"
+                : isPhoneDelayed
+                ? "bg-[#F59E0B]"
+                : "bg-[#EF4444]"
+            }`}
+          />
+          <span>
+            {isPhoneOnline
+              ? "الهاتف متصل"
+              : isPhoneDelayed
+              ? `تأخر (${syncAgeLabel})`
+              : `الهاتف منقطع (${syncAgeLabel})`}
+          </span>
+          <span className="ltr-num font-[800] opacity-75">{clock}</span>
+        </button>
         <button
           type="button"
           onClick={handleDeepScan}
