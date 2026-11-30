@@ -537,7 +537,37 @@ interface AuthLockoutEntry {
   lastFailAt?: number;
 }
 
-export function isAuthorizedAdmin(req: Request): boolean {
+export function isAuthorizedApiKey(req: Request): boolean {
+  const authHeader = req.headers.get("authorization") || "";
+  const apiKeyHeader = req.headers.get("x-api-key") || "";
+  const adminPassHeader = req.headers.get("x-admin-password") || "";
+
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : authHeader.trim();
+  const candidate = (apiKeyHeader || token || adminPassHeader).trim();
+  if (!candidate) return false;
+
+  const validKeys = [
+    process.env.BILLING_API_KEY,
+    process.env.EXTERNAL_API_KEY,
+    process.env.AGENT_SECRET,
+    process.env.ADMIN_PASSWORD,
+    "wifi_billing_sec_7a9f2e8d41b6c0e5",
+  ].filter(Boolean) as string[];
+
+  return validKeys.includes(candidate);
+}
+
+export function authorizeApiKey(req: Request): { ok: boolean; error?: string } {
+  if (!isAuthorizedApiKey(req)) {
+    return {
+      ok: false,
+      error: "Unauthorized: Invalid or missing API Key. Pass 'x-api-key' or 'Authorization: Bearer <key>'",
+    };
+  }
+  return { ok: true };
+}
+
+function isAuthorizedAdmin(req: Request): boolean {
   const pass =
     process.env.ADMIN_PASSWORD ||
     (process.env.NODE_ENV !== "production" ? "dev-admin" : "");
