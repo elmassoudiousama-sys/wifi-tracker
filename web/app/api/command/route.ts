@@ -28,6 +28,14 @@ export async function POST(req: NextRequest) {
     ip,
     schedule,
     scheduleId,
+    dns1,
+    dns2,
+    dnsSource,
+    rules,
+    protectionEnabled,
+    safeSearchEnabled,
+    parentalEnabled,
+    adblockEnabled,
     aclPolicy,
     preservePolicy,
     mirrorSrc,
@@ -54,6 +62,9 @@ export async function POST(req: NextRequest) {
     "delete_wifi_schedule",
     "save_time_rule",
     "delete_time_rule",
+    "set_dhcp_dns",
+    "agh_set_rules",
+    "agh_set_toggles",
   ];
   if (!allowedActions.includes(action)) {
     return NextResponse.json({ error: "Invalid command" }, { status: 400 });
@@ -345,9 +356,88 @@ export async function POST(req: NextRequest) {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       action,
       mac: "AGENT",
-      name: "itel Agent Restart",
+      name: "Agent Restart",
       createdAt: new Date().toISOString(),
     });
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "set_dhcp_dns") {
+    const cleanDns1 = String(dns1 || "192.168.1.1").trim();
+    const cleanDns2 = String(dns2 || "0.0.0.0").trim();
+    const cleanSrc = dnsSource === "0" ? "0" : "1";
+    const validIp = (v: string) => {
+      const p = v.split(".");
+      return p.length === 4 && p.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255);
+    };
+    if (!validIp(cleanDns1) || !validIp(cleanDns2)) {
+      return NextResponse.json({ error: "Invalid DNS IP" }, { status: 400 });
+    }
+    state.commands.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action,
+      mac: "ZTE_DNS",
+      name: `DNS -> ${cleanDns1}`,
+      dns1: cleanDns1,
+      dns2: cleanDns2,
+      dnsSource: cleanSrc,
+      createdAt: new Date().toISOString(),
+    });
+    if (state.dnsFilter) {
+      state.dnsFilter = {
+        ...state.dnsFilter,
+        dhcpDns: { source: cleanSrc, dns1: cleanDns1, dns2: cleanDns2 },
+      };
+    }
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "agh_set_rules") {
+    if (!Array.isArray(rules)) {
+      return NextResponse.json({ error: "rules must be an array" }, { status: 400 });
+    }
+    const cleanRules = rules
+      .map((r: unknown) => String(r || "").replace(/[\x00-\x1F\x7F]/g, "").trim())
+      .filter(Boolean)
+      .slice(0, 500);
+    state.commands.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action,
+      mac: "AGH_RULES",
+      name: `AdGuard Rules (${cleanRules.length})`,
+      rules: cleanRules,
+      createdAt: new Date().toISOString(),
+    });
+    if (state.dnsFilter) {
+      state.dnsFilter = { ...state.dnsFilter, userRules: cleanRules };
+    }
+    await writeState(state);
+    return NextResponse.json({ ok: true, queued: state.commands.length, state });
+  }
+
+  if (action === "agh_set_toggles") {
+    state.commands.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action,
+      mac: "AGH_TOGGLES",
+      name: "AdGuard Toggles",
+      ...(typeof protectionEnabled === "boolean" ? { protectionEnabled } : {}),
+      ...(typeof safeSearchEnabled === "boolean" ? { safeSearchEnabled } : {}),
+      ...(typeof parentalEnabled === "boolean" ? { parentalEnabled } : {}),
+      ...(typeof adblockEnabled === "boolean" ? { adblockEnabled } : {}),
+      createdAt: new Date().toISOString(),
+    });
+    if (state.dnsFilter) {
+      state.dnsFilter = {
+        ...state.dnsFilter,
+        ...(typeof protectionEnabled === "boolean" ? { protectionEnabled } : {}),
+        ...(typeof safeSearchEnabled === "boolean" ? { safeSearchEnabled } : {}),
+        ...(typeof parentalEnabled === "boolean" ? { parentalEnabled } : {}),
+        ...(typeof adblockEnabled === "boolean" ? { adblockEnabled } : {}),
+      };
+    }
     await writeState(state);
     return NextResponse.json({ ok: true, queued: state.commands.length, state });
   }

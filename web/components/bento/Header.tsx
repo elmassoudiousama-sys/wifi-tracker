@@ -59,6 +59,7 @@ export function Header() {
     { id: "wifi", name: "الويفي", count: wifiClients.length },
     { id: "gateway", name: "البوابة", count: webEquipment.length },
     { id: "security", name: "الأمان", count: totalSecurityCount },
+    { id: "dns", name: "DNS والمواقع", count: state?.dnsFilter?.userRules?.length || undefined },
     { id: "activity", name: "السجل", count: totalActivityCount },
   ];
 

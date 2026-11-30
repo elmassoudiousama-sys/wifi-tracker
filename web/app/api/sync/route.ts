@@ -56,6 +56,7 @@ export async function POST(req: NextRequest) {
     dhcpLeases: body.dhcpLeases || prev.dhcpLeases || [],
     routerHealth: body.routerHealth || prev.routerHealth || undefined,
     agentHealth: body.agentHealth || prev.agentHealth || undefined,
+    dnsFilter: body.dnsFilter || prev.dnsFilter || undefined,
     portMirror: body.portMirror || prev.portMirror || undefined,
     lanPorts: body.lanPorts || prev.lanPorts || [],
     lanPortRates: body.lanPortRates || prev.lanPortRates || [],

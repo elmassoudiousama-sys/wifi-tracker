@@ -620,6 +620,36 @@ class ZTEF680Client:
             view_tag="lanMgrIpv4",
         )
 
+    def get_dhcp_dns_config(self) -> Dict[str, str]:
+        """Fetch ZTE F680 DHCP server DNS settings (DnsServerSource, DNSServer1, DNSServer2)."""
+        xml_text = self._get_xml(
+            "?_type=menuData&_tag=Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua",
+            view_tag="lanMgrIpv4",
+        )
+        rows = _parse_instances(xml_text, "OBJ_Br0AndDhcpsHosCfg_ID")
+        if not rows:
+            return {}
+        r = rows[0]
+        return {
+            "source": r.get("DnsServerSource", "0"),
+            "dns1": r.get("DNSServer1", ""),
+            "dns2": r.get("DNSServer2", ""),
+        }
+
+    def set_dhcp_dns_config(self, dns1: str, dns2: str = "0.0.0.0", source: str = "1") -> str:
+        """Set ZTE F680 DHCP server DNS (source='1' custom, '0' ISP/router default)."""
+        return self._post_signed(
+            "Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua",
+            {
+                "IF_ACTION": "Apply",
+                "_InstID": "IGD",
+                "DnsServerSource": str(source),
+                "DNSServer1": dns1.strip(),
+                "DNSServer2": (dns2 or "0.0.0.0").strip(),
+            },
+            view_tag="lanMgrIpv4",
+        )
+
     def set_port_mirror(
         self,
         enable: bool,

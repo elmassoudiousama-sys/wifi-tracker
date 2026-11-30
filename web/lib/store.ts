@@ -149,7 +149,10 @@ export type CommandAction =
   | "set_radio_config"
   | "add_dhcp_static"
   | "delete_dhcp_static"
-  | "restart_agent";
+  | "restart_agent"
+  | "set_dhcp_dns"
+  | "agh_set_rules"
+  | "agh_set_toggles";
 
 export interface PendingCommand {
   id: string;
@@ -170,6 +173,14 @@ export interface PendingCommand {
   radioStatus?: boolean;
   bandWidth?: string;
   ip?: string;
+  dns1?: string;
+  dns2?: string;
+  dnsSource?: string;
+  rules?: string[];
+  protectionEnabled?: boolean;
+  safeSearchEnabled?: boolean;
+  parentalEnabled?: boolean;
+  adblockEnabled?: boolean;
   aclPolicy?: "Disabled" | "Ban" | "Allow";
   preservePolicy?: boolean;
   mirrorSrc?: string;
@@ -431,6 +442,31 @@ export interface HistoryArchiveState {
   monthlyBlackouts: BlackoutEvent[];
 }
 
+export interface DnsQueryLogItem {
+  time: string;
+  client: string;
+  clientName: string;
+  domain: string;
+  type: string;
+  reason: string;
+  blocked: boolean;
+}
+
+export interface DnsFilterState {
+  running: boolean;
+  protectionEnabled: boolean;
+  safeSearchEnabled: boolean;
+  parentalEnabled: boolean;
+  adblockEnabled: boolean;
+  userRules: string[];
+  queryLog: DnsQueryLogItem[];
+  dhcpDns?: {
+    source?: string;
+    dns1?: string;
+    dns2?: string;
+  };
+}
+
 export interface MonitorState {
   updatedAt: string | null;
   totalKnown: number;
@@ -448,6 +484,7 @@ export interface MonitorState {
   dhcpLeases?: DhcpLeaseEntry[];
   routerHealth?: RouterHealthInfo;
   agentHealth?: AgentHealthInfo;
+  dnsFilter?: DnsFilterState;
   portMirror?: PortMirrorConfig;
   lanPorts?: LanPortStat[];
   lanPortRates?: LanPortRate[];

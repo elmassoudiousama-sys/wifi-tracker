@@ -276,6 +276,14 @@ export function useDashboardState() {
       ip?: string;
       schedule?: Record<string, unknown>;
       scheduleId?: string;
+      dns1?: string;
+      dns2?: string;
+      dnsSource?: string;
+      rules?: string[];
+      protectionEnabled?: boolean;
+      safeSearchEnabled?: boolean;
+      parentalEnabled?: boolean;
+      adblockEnabled?: boolean;
       aclPolicy?: "Disabled" | "Ban" | "Allow";
       preservePolicy?: boolean;
       mirrorSrc?: string;
@@ -329,6 +337,9 @@ export function useDashboardState() {
         else if (action === "delete_wifi_schedule") showToast("تم حذف جدولة الويفي ✓");
         else if (action === "save_time_rule") showToast(`تم حفظ قاعدة الوقت لـ ${name} ✓`);
         else if (action === "delete_time_rule") showToast("تم حذف قاعدة الوقت ✓");
+        else if (action === "set_dhcp_dns") showToast("تم إرسال إعداد DNS للراوتر الرئيسي ✓");
+        else if (action === "agh_set_rules") showToast("تم تحديث قواعد المواقع والكلمات ✓");
+        else if (action === "agh_set_toggles") showToast("تم تحديث إعدادات الحماية (AdGuard) ✓");
         else if (action === "reboot_router") showToast("تم إرسال أمر إعادة تشغيل الراوتر للهاتف ✓");
         else if (action === "run_diagnostics") showToast("جاري فحص جودة الاتصال والبينغ...");
         else if (action === "rescan_network") showToast("جاري فحص كابلات الشبكة وتحديث الأجهزة...");
@@ -712,6 +723,7 @@ export function useDashboardState() {
     wifi: "أجهزة الويفي",
     gateway: "بوابة الرواتر",
     security: "الأمان والحظر",
+    dns: "فلترة المواقع (DNS)",
     activity: "السجل والأحداث",
   };
 

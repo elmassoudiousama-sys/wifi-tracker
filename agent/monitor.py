@@ -167,7 +167,82 @@ _AGENT_START_TS = time.time()
 _PENDING_AGENT_RESTART = False
 _LAST_WLAN_RADIOS: List[Dict[str, Any]] = []
 _LAST_DHCP_STATIC: List[Dict[str, str]] = []
+_LAST_DHCP_DNS: Dict[str, str] = {}
 _SCHEDULE_BLOCKED_MACS: Set[str] = set()
+AGH_URL = "http://127.0.0.1:3000/control"
+
+
+def _collect_adguard_state(dhcp_dns: Dict[str, str]) -> Dict[str, Any]:
+    """Fetch live status, filtering rules, toggles, and recent query log from local AdGuard Home."""
+    out: Dict[str, Any] = {
+        "running": False,
+        "protectionEnabled": False,
+        "safeSearchEnabled": False,
+        "parentalEnabled": False,
+        "adblockEnabled": False,
+        "userRules": [],
+        "queryLog": [],
+        "dhcpDns": dhcp_dns or {},
+    }
+    try:
+        st = requests.get(f"{AGH_URL}/status", timeout=2)
+        if not st.ok:
+            return out
+        sdata = st.json()
+        out["running"] = bool(sdata.get("running", True))
+        out["protectionEnabled"] = bool(sdata.get("protection_enabled", False))
+    except Exception:
+        return out
+
+    try:
+        fl = requests.get(f"{AGH_URL}/filtering/status", timeout=2)
+        if fl.ok:
+            fdata = fl.json()
+            out["userRules"] = [str(r) for r in (fdata.get("user_rules") or []) if str(r).strip()]
+            filters = fdata.get("filters") or []
+            out["adblockEnabled"] = any(bool(f.get("enabled")) for f in filters)
+    except Exception:
+        pass
+
+    try:
+        ss = requests.get(f"{AGH_URL}/safesearch/status", timeout=2)
+        if ss.ok:
+            out["safeSearchEnabled"] = bool(ss.json().get("enabled", False))
+    except Exception:
+        pass
+
+    try:
+        pa = requests.get(f"{AGH_URL}/parental/status", timeout=2)
+        if pa.ok:
+            out["parentalEnabled"] = bool(pa.json().get("enabled", False))
+    except Exception:
+        pass
+
+    try:
+        ql = requests.get(f"{AGH_URL}/querylog", params={"limit": 60}, timeout=2)
+        if ql.ok:
+            rows = ql.json().get("data") or []
+            parsed = []
+            for item in rows[:60]:
+                q = item.get("question") or {}
+                cinfo = item.get("client_info") or {}
+                reason = str(item.get("reason") or "")
+                parsed.append(
+                    {
+                        "time": str(item.get("time") or ""),
+                        "client": str(item.get("client") or ""),
+                        "clientName": str(cinfo.get("name") or ""),
+                        "domain": str(q.get("name") or ""),
+                        "type": str(q.get("type") or "A"),
+                        "reason": reason,
+                        "blocked": "Filtered" in reason,
+                    }
+                )
+            out["queryLog"] = parsed
+    except Exception:
+        pass
+
+    return out
 
 
 def _load_schedules_cache() -> Dict[str, Any]:
@@ -594,6 +669,49 @@ def _execute_commands(
             print("[CMD] Received remote restart_agent request — restarting after sync ack...")
             _PENDING_AGENT_RESTART = True
             executed_any = True
+        elif action == "set_dhcp_dns":
+            dns1 = str(cmd.get("dns1") or "192.168.1.1").strip()
+            dns2 = str(cmd.get("dns2") or "0.0.0.0").strip()
+            source = str(cmd.get("dnsSource") or "1").strip()
+            print(f"[CMD] Setting ZTE DHCP DNS -> source={source}, dns1={dns1}, dns2={dns2}")
+            res_xml = client.set_dhcp_dns_config(dns1, dns2, source)
+            print(f"[CMD] DHCP DNS result: {'SUCC' if 'IF_ERRORSTR>SUCC' in res_xml else res_xml[:160]}")
+            executed_any = True
+        elif action == "agh_set_rules":
+            rules = cmd.get("rules")
+            if isinstance(rules, list):
+                clean_rules = [str(r).strip() for r in rules if str(r).strip()]
+                print(f"[CMD] Updating AdGuard user_rules ({len(clean_rules)} rules)...")
+                r = requests.post(f"{AGH_URL}/filtering/set_rules", json={"rules": clean_rules}, timeout=5)
+                print(f"[CMD] AdGuard set_rules status: {r.status_code}")
+                executed_any = True
+        elif action == "agh_set_toggles":
+            if "protectionEnabled" in cmd and cmd.get("protectionEnabled") is not None:
+                en = bool(cmd.get("protectionEnabled"))
+                requests.post(f"{AGH_URL}/protection", json={"enabled": en}, timeout=5)
+            if "safeSearchEnabled" in cmd and cmd.get("safeSearchEnabled") is not None:
+                ep = "enable" if cmd.get("safeSearchEnabled") else "disable"
+                requests.post(f"{AGH_URL}/safesearch/{ep}", json={}, timeout=5)
+            if "parentalEnabled" in cmd and cmd.get("parentalEnabled") is not None:
+                ep = "enable" if cmd.get("parentalEnabled") else "disable"
+                requests.post(f"{AGH_URL}/parental/{ep}", json={}, timeout=5)
+            if "adblockEnabled" in cmd and cmd.get("adblockEnabled") is not None:
+                en = bool(cmd.get("adblockEnabled"))
+                requests.post(
+                    f"{AGH_URL}/filtering/set_url",
+                    json={
+                        "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt",
+                        "data": {
+                            "name": "AdGuard DNS filter",
+                            "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt",
+                            "enabled": en,
+                        },
+                        "whitelist": False,
+                    },
+                    timeout=5,
+                )
+            print("[CMD] Updated AdGuard Home toggles")
+            executed_any = True
         elif action == "set_wlan_acl_policy":
             iface = cmd.get("interface") or cmd.get("instId") or ""
             policy = str(cmd.get("aclPolicy") or "Disabled")
@@ -642,7 +760,7 @@ def _refresh_payload_after_commands(
     payload: Dict[str, Any],
     client: ZTEF680Client,
 ) -> None:
-    global _LAST_WLAN_ACL, _LAST_WLAN_SSIDS, _LAST_WLAN_RADIOS, _LAST_DHCP_STATIC
+    global _LAST_WLAN_ACL, _LAST_WLAN_SSIDS, _LAST_WLAN_RADIOS, _LAST_DHCP_STATIC, _LAST_DHCP_DNS
     new_filters = client.get_mac_filters()
     new_blk_macs = {norm_mac(r.get("SrcMacAddr", "")): r for r in new_filters if r.get("SrcMacAddr")}
     payload["blockedRules"] = [
@@ -688,6 +806,14 @@ def _refresh_payload_after_commands(
             if r.get("IPAddr")
         ]
         payload["dhcpStaticRules"] = _LAST_DHCP_STATIC
+    except Exception:
+        pass
+    try:
+        _LAST_DHCP_DNS = client.get_dhcp_dns_config()
+    except Exception:
+        pass
+    try:
+        payload["dnsFilter"] = _collect_adguard_state(_LAST_DHCP_DNS)
     except Exception:
         pass
     payload["bannedIdentities"] = list(_IDENTITY_ENGINE.banned.values())
@@ -848,7 +974,7 @@ def run_once(
 ) -> None:
     global _PREV_PORT_BYTES, _BLACKOUT_TRACKER, _BLACKOUT_HISTORY
     global _LAST_WAN_DIAG, _LAST_ROGUE_CHECK, _LAST_ARP_MAP, _WIFI_MISS_COUNT, _RECENT_WLAN_MACS, _CYCLE_COUNT
-    global _LAST_DHCP_LEASES, _LAST_WLAN_SSIDS, _LAST_WLAN_ACL, _LAST_OPTICAL_INFO, _LAST_SYSTEM_STATUS, _LAST_PORT_MIRROR, _LAST_ASSOC_HOSTNAMES, _LAST_WLAN_RADIOS, _LAST_DHCP_STATIC
+    global _LAST_DHCP_LEASES, _LAST_WLAN_SSIDS, _LAST_WLAN_ACL, _LAST_OPTICAL_INFO, _LAST_SYSTEM_STATUS, _LAST_PORT_MIRROR, _LAST_ASSOC_HOSTNAMES, _LAST_WLAN_RADIOS, _LAST_DHCP_STATIC, _LAST_DHCP_DNS
 
     _CYCLE_COUNT += 1
     prev_online_snapshot = dict(prev_online)
@@ -894,6 +1020,10 @@ def run_once(
             pass
         try:
             _LAST_PORT_MIRROR = client.get_port_mirror_status()
+        except Exception:
+            pass
+        try:
+            _LAST_DHCP_DNS = client.get_dhcp_dns_config()
         except Exception:
             pass
         try:
@@ -1649,6 +1779,7 @@ def run_once(
         "diagnostics": _LAST_WAN_DIAG,
         "correlationInsights": correlation_insights,
         "agentHealth": _collect_agent_health(wifi_clients, cfg),
+        "dnsFilter": _collect_adguard_state(_LAST_DHCP_DNS),
         "alerts": alerts,
     }
     if router_health:

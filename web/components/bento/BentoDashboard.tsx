@@ -8,6 +8,7 @@ import { BentoCableView } from "./BentoCableView";
 import { BentoWifiView } from "./BentoWifiView";
 import { BentoGatewayView } from "./BentoGatewayView";
 import { BentoSecurityView } from "./BentoSecurityView";
+import { BentoDnsView } from "./BentoDnsView";
 import { BentoActivityView } from "./BentoActivityView";
 import { DeviceDrawer } from "@/components/dashboard/modals/DeviceDrawer";
 import { DeviceModal } from "@/components/dashboard/modals/DeviceModal";
@@ -34,6 +35,7 @@ export default function BentoDashboard() {
         {view === "wifi" && <BentoWifiView />}
         {view === "gateway" && <BentoGatewayView />}
         {view === "security" && <BentoSecurityView />}
+        {view === "dns" && <BentoDnsView />}
         {view === "activity" && <BentoActivityView />}
       </main>
 
