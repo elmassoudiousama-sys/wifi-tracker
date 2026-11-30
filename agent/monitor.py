@@ -1,7 +1,9 @@
 """24/7 Fiber Monitor Agent for Huawei POT-LX1 (Termux) or Windows/Linux PC."""
 
+import atexit
 import json
 import re
+import signal
 import socket
 import struct
 import sys
@@ -1782,6 +1784,29 @@ def run_once(
         "dnsFilter": _collect_adguard_state(_LAST_DHCP_DNS),
         "alerts": alerts,
     }
+
+    # Battery Guard: If battery is critically low (<= 10%) and not charging, auto-revert router DNS to avoid outage!
+    agent_health = payload.get("agentHealth") or {}
+    bpct = agent_health.get("batteryPct")
+    is_plugged = agent_health.get("plugged", False)
+    local_ip = agent_health.get("localIp") or "192.168.1.33"
+    if bpct is not None and bpct <= 10 and not is_plugged:
+        current_dns1 = _LAST_DHCP_DNS.get("dns1", "")
+        if current_dns1 == local_ip:
+            try:
+                print(f"[BATTERY GUARD] Battery critical ({bpct}%), auto-reverting router DHCP DNS to 192.168.1.1!")
+                client.set_dhcp_dns_config("192.168.1.1", "0.0.0.0", "0")
+                _LAST_DHCP_DNS = client.get_dhcp_dns_config()
+                alerts.append({
+                    "id": f"low-batt-dns-{int(time.time())}",
+                    "title": "حارس البطارية (Battery Guard)",
+                    "message": f"بطارية الهاتف منخفضة ({bpct}%) — تم إرجاع DNS الراوتر للوضع العادي تلقائياً لتفادي انقطاع الإنترنت فـ الدار.",
+                    "severity": "warning",
+                    "time": datetime.now().isoformat(),
+                })
+            except Exception as bg_exc:
+                print(f"[BATTERY GUARD ERROR] {bg_exc}")
+
     if router_health:
         payload["routerHealth"] = router_health
 
@@ -1882,6 +1907,28 @@ def main() -> None:
             print(f"[ZTE Login Retry] {exc} (waiting 20s before retry)")
             time.sleep(20)
     print(f"Connected to ZTE F680 at {cfg['router_url']}. Monitoring {len(known_devices)} devices...")
+
+    def _safe_revert_dns(reason: str = "shutdown") -> None:
+        try:
+            cur = client.get_dhcp_dns_config()
+            if cur.get("dns1") and cur.get("dns1") != "192.168.1.1":
+                print(f"[SHUTDOWN HOOK ({reason})] Reverting DHCP DNS back to router 192.168.1.1...")
+                client.set_dhcp_dns_config("192.168.1.1", "0.0.0.0", "0")
+                print(f"[SHUTDOWN HOOK ({reason})] Successfully restored router DNS.")
+        except Exception as exc:
+            print(f"[SHUTDOWN HOOK ERROR] {exc}")
+
+    def _sig_handler(sig, frame):
+        _safe_revert_dns(f"signal {sig}")
+        sys.exit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _sig_handler)
+        signal.signal(signal.SIGINT, _sig_handler)
+    except Exception:
+        pass
+
+    atexit.register(_safe_revert_dns, "process exit")
 
     prev_online: Dict[str, bool] = {}
     seen_unknown: Set[str] = set()
