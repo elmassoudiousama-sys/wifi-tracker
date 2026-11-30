@@ -537,13 +537,34 @@ interface AuthLockoutEntry {
   lastFailAt?: number;
 }
 
-export function isAuthorizedApiKey(req: Request): boolean {
+export function isAuthorizedApiKey(req: Request, bodyApiKey?: string): boolean {
+  let urlApiKey = "";
+  try {
+    const url = new URL(req.url);
+    urlApiKey =
+      url.searchParams.get("api_key") ||
+      url.searchParams.get("apiKey") ||
+      url.searchParams.get("key") ||
+      "";
+  } catch {
+    // ignore
+  }
+
   const authHeader = req.headers.get("authorization") || "";
-  const apiKeyHeader = req.headers.get("x-api-key") || "";
+  const apiKeyHeader =
+    req.headers.get("x-api-key") || req.headers.get("api-key") || "";
   const adminPassHeader = req.headers.get("x-admin-password") || "";
 
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : authHeader.trim();
-  const candidate = (apiKeyHeader || token || adminPassHeader).trim();
+  const token = authHeader.startsWith("Bearer ")
+    ? authHeader.slice(7).trim()
+    : authHeader.trim();
+  const candidate = (
+    urlApiKey ||
+    (bodyApiKey || "").trim() ||
+    apiKeyHeader ||
+    token ||
+    adminPassHeader
+  ).trim();
   if (!candidate) return false;
 
   const validKeys = [
@@ -557,11 +578,15 @@ export function isAuthorizedApiKey(req: Request): boolean {
   return validKeys.includes(candidate);
 }
 
-export function authorizeApiKey(req: Request): { ok: boolean; error?: string } {
-  if (!isAuthorizedApiKey(req)) {
+export function authorizeApiKey(
+  req: Request,
+  bodyApiKey?: string
+): { ok: boolean; error?: string } {
+  if (!isAuthorizedApiKey(req, bodyApiKey)) {
     return {
       ok: false,
-      error: "Unauthorized: Invalid or missing API Key. Pass 'x-api-key' or 'Authorization: Bearer <key>'",
+      error:
+        "Unauthorized: Invalid or missing API Key. Pass 'api_key' in query params (?api_key=...), in request body, or header 'x-api-key' / 'Authorization: Bearer <key>'",
     };
   }
   return { ok: true };
