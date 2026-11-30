@@ -141,7 +141,7 @@ export function BentoDnsView() {
               onClick={() =>
                 sendCommand("set_dhcp_dns", "ZTE_DNS", agentIp, undefined, {
                   dns1: agentIp,
-                  dns2: "0.0.0.0",
+                  dns2: "192.168.1.1",
                   dnsSource: "0",
                 })
               }
