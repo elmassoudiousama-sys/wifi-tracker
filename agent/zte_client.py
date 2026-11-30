@@ -636,17 +636,24 @@ class ZTEF680Client:
             "dns2": r.get("DNSServer2", ""),
         }
 
-    def set_dhcp_dns_config(self, dns1: str, dns2: str = "0.0.0.0", source: str = "1") -> str:
-        """Set ZTE F680 DHCP server DNS (source='1' custom, '0' ISP/router default)."""
+    def set_dhcp_dns_config(self, dns1: str, dns2: str = "0.0.0.0", source: str = "0") -> str:
+        """Set ZTE F680 DHCP server DNS by preserving all required OBJ_Br0AndDhcpsHosCfg_ID fields."""
+        xml_text = self._get_xml(
+            "?_type=menuData&_tag=Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua",
+            view_tag="lanMgrIpv4",
+        )
+        rows = _parse_instances(xml_text, "OBJ_Br0AndDhcpsHosCfg_ID")
+        params: Dict[str, Any] = {"IF_ACTION": "Apply", "_InstID": "IGD"}
+        if rows:
+            for k, v in rows[0].items():
+                if k != "_InstID":
+                    params[k] = v
+        params["DnsServerSource"] = str(source)
+        params["DNSServer1"] = dns1.strip()
+        params["DNSServer2"] = (dns2 or "0.0.0.0").strip()
         return self._post_signed(
             "Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua",
-            {
-                "IF_ACTION": "Apply",
-                "_InstID": "IGD",
-                "DnsServerSource": str(source),
-                "DNSServer1": dns1.strip(),
-                "DNSServer2": (dns2 or "0.0.0.0").strip(),
-            },
+            params,
             view_tag="lanMgrIpv4",
         )
 

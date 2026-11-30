@@ -8,7 +8,7 @@ export function BentoDnsView() {
   const dns = state?.dnsFilter;
   const agentIp = state?.agentHealth?.localIp || "192.168.1.33";
   const dhcpDns = dns?.dhcpDns;
-  const isRoutedThroughAgent = dhcpDns?.source === "1" && dhcpDns?.dns1 === agentIp;
+  const isRoutedThroughAgent = dhcpDns?.dns1 === agentIp;
 
   const userRules = useMemo(() => dns?.userRules || [], [dns?.userRules]);
   const queryLog = useMemo(() => dns?.queryLog || [], [dns?.queryLog]);
@@ -142,7 +142,7 @@ export function BentoDnsView() {
                 sendCommand("set_dhcp_dns", "ZTE_DNS", agentIp, undefined, {
                   dns1: agentIp,
                   dns2: "0.0.0.0",
-                  dnsSource: "1",
+                  dnsSource: "0",
                 })
               }
               className="bg-[#D7F25C] hover:bg-[#cbf03e] text-[#14121F] text-[12px] font-[900] px-4 py-2 rounded-[999px] cursor-pointer"
