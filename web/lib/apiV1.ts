@@ -50,9 +50,18 @@ export function isSubRouterDevice(params: {
   httpTitle?: string;
   openPorts?: string[];
   name?: string;
+  connectionType?: "wifi" | "cable";
 }): boolean {
+  // Never treat Wi-Fi clients, cameras/DVRs, PCs, or explicit phones as cable sub-routers
+  if (params.connectionType === "wifi") return false;
+  if (params.category === "camera" || params.category === "pc") return false;
   if (params.category === "router") return true;
+  if (params.category === "phone") return false;
+
   const hay = `${params.vendor || ""} ${params.httpTitle || ""} ${params.name || ""}`.toLowerCase();
+  const phoneKeywords = ["iphone", "ipad", "galaxy", "redmi", "xiaomi", "android", "p30", "lite", "nova", "itel"];
+  if (phoneKeywords.some((kw) => hay.includes(kw))) return false;
+
   const routerKeywords = [
     "tp-link",
     "tplink",
@@ -64,15 +73,20 @@ export function isSubRouterDevice(params: {
     "mikrotik",
     "mercusys",
     "totolink",
-    "huawei",
-    "zte",
     "archer",
     "tl-wr",
     "router",
     "repeater",
     "access point",
   ];
-  return routerKeywords.some((kw) => hay.includes(kw));
+  if (routerKeywords.some((kw) => hay.includes(kw))) return true;
+
+  // Huawei/ZTE on LAN cable without phone indicators (e.g. 192.168.8.1 rogue router)
+  if ((hay.includes("huawei") || hay.includes("zte")) && params.connectionType === "cable") {
+    return true;
+  }
+
+  return false;
 }
 
 export function extractApiKeyForUrls(req: Request, bodyApiKey?: string): string {
@@ -200,6 +214,8 @@ export function resolveSubscriber(
     unknownDev?.medium === "WLAN" ||
     (wifiInfo?.port || unknownDev?.port || "").startsWith("DEV.WIFI.AP");
 
+  const connectionType: "wifi" | "cable" = isWifi ? "wifi" : "cable";
+
   const ssidInstId =
     (wifiInfo?.port && isValidSsidId(wifiInfo.port) ? wifiInfo.port : undefined) ||
     (unknownDev?.port && isValidSsidId(unknownDev.port) ? unknownDev.port : undefined) ||
@@ -221,6 +237,7 @@ export function resolveSubscriber(
     httpTitle: knownDev?.httpTitle || unknownDev?.httpTitle,
     openPorts: knownDev?.openPorts || unknownDev?.openPorts,
     name,
+    connectionType,
   });
 
   return {
@@ -230,7 +247,7 @@ export function resolveSubscriber(
     knownDev,
     wifiInfo,
     unknownDev,
-    connectionType: isWifi ? "wifi" : "cable",
+    connectionType,
     interfaceLabel,
     ssidInstId,
     isSubRouter,
@@ -238,7 +255,11 @@ export function resolveSubscriber(
   };
 }
 
-export function buildSubscribers(
+/**
+ * Builds the subscriber list for API v1.
+ * Strictly returns ONLY Sub-Router subscribers connected via LAN/cable (excludes Wi-Fi clients, DVRs, PCs).
+ */
+export function buildRouterSubscribers(
   state: MonitorState,
   baseUrl: string,
   apiKey: string
@@ -248,9 +269,6 @@ export function buildSubscribers(
 
   const firewallBlockedMacs = new Set(
     (state.blockedRules || []).map((r) => normalizeMac(r.mac))
-  );
-  const wifiAclBlockedMacs = new Set(
-    (state.wlanAclRules || []).map((r) => normalizeMac(r.mac))
   );
   const identityBannedMacs = new Set(
     (state.bannedIdentities || []).map((b) => normalizeMac(b.sourceMac))
@@ -273,67 +291,55 @@ export function buildSubscribers(
   };
 
   for (const d of knownDevices) addMac(d.mac);
-  for (const w of state.wifiClients || []) addMac(w.mac);
   for (const u of state.unknownDevices || []) addMac(u.mac);
 
-  const ssids = state.wlanSsids || [];
+  const results = [];
 
-  return allMacs.map((upperMac) => {
+  for (const upperMac of allMacs) {
     const res = resolveSubscriber(state, upperMac);
+
+    // Strictly exclude Wi-Fi clients and non-router devices (PCs, DVRs, phones)
+    if (res.connectionType === "wifi" || !res.isSubRouter) {
+      continue;
+    }
+
     const meta = metaMap[upperMac] || {};
     const d = res.knownDev;
-    const w = res.wifiInfo;
     const u = res.unknownDev;
 
     const isFirewallBlocked =
-      firewallBlockedMacs.has(upperMac) || Boolean(d?.blocked) || Boolean(w?.blocked) || Boolean(u?.blocked);
-    const isWifiAclBlocked = wifiAclBlockedMacs.has(upperMac);
+      firewallBlockedMacs.has(upperMac) || Boolean(d?.blocked) || Boolean(u?.blocked);
     const isIdentityBanned = identityBannedMacs.has(upperMac);
     const isDnsBlocked = isIpDnsBlocked(state, res.ip);
     const hasTimeRule = activeTimeRuleMacs.has(upperMac);
-    const isBlocked =
-      isFirewallBlocked || isWifiAclBlocked || isIdentityBanned || isDnsBlocked;
+    const isBlocked = isFirewallBlocked || isIdentityBanned || isDnsBlocked;
 
     const blockMethods: string[] = [];
     if (isFirewallBlocked) blockMethods.push("firewall");
-    if (isWifiAclBlocked) blockMethods.push("wifi_acl");
     if (isIdentityBanned) blockMethods.push("identity");
     if (isDnsBlocked) blockMethods.push("dns_block");
     if (hasTimeRule) blockMethods.push("schedule");
 
-    const supportedCutMethods =
-      res.connectionType === "wifi"
-        ? ["auto", "firewall", "wifi_acl", "identity", "ssid", "dns_block", "schedule", "full"]
-        : ["auto", "firewall", "identity", "dns_block", "schedule", "full"];
+    const supportedCutMethods = ["auto", "firewall", "identity", "dns_block", "schedule", "full"];
+    const proxyPath = res.ip && isValidIp(res.ip) ? `/api/proxy/${res.ip}` : null;
 
-    const proxyPath =
-      res.isSubRouter && res.ip && isValidIp(res.ip) ? `/api/proxy/${res.ip}` : null;
-
-    const matchedSsid = res.ssidInstId
-      ? ssids.find((s) => s.instId === res.ssidInstId)
-      : undefined;
-
-    return {
+    results.push({
       mac: upperMac,
       ip: res.ip || "0.0.0.0",
       name: res.name,
       group: meta.group || d?.group || "",
-      vendor: d?.vendor || w?.vendor || u?.vendor || "Unknown Vendor",
-      category: meta.category || d?.category || w?.category || u?.category || "device",
-      isSubRouter: res.isSubRouter,
+      vendor: d?.vendor || u?.vendor || "Router",
+      category: "router",
+      isSubRouter: true,
       isRegistered: res.isRegistered,
-      connectionType: res.connectionType,
+      connectionType: "cable" as const,
       interface: res.interfaceLabel,
-      ssidInstId: res.ssidInstId || null,
-      ssidName: matchedSsid?.essid || w?.ssidName || null,
-      band: matchedSsid?.band || w?.band || null,
-      isOnline: Boolean(d?.online || w || u),
+      isOnline: Boolean(d?.online || u),
       isBlocked,
       paymentStatus: meta.paymentStatus || (isBlocked ? "late" : "paid"),
       blockMethods,
       blockDetails: {
         firewallBlocked: isFirewallBlocked,
-        wifiAclBlocked: isWifiAclBlocked,
         identityBanned: isIdentityBanned,
         dnsBlocked: isDnsBlocked,
         timeRuleActive: hasTimeRule,
@@ -341,10 +347,7 @@ export function buildSubscribers(
       dhcpPinned: dhcpPinnedMacs.has(upperMac),
       openPorts: d?.openPorts || u?.openPorts || [],
       customNote: meta.note || "",
-      linkTime: d?.linkTime || w?.linkTime || null,
-      rssi: w?.rssi || null,
-      txRate: w?.txRate || null,
-      rxRate: w?.rxRate || null,
+      linkTime: d?.linkTime || null,
       supportedCutMethods,
       proxyUrl: proxyPath ? `${baseUrl}${proxyPath}` : null,
       quickUrls: {
@@ -352,6 +355,8 @@ export function buildSubscribers(
         restore: `${baseUrl}/api/v1/access/restore?mac=${encodeURIComponent(upperMac)}&api_key=${encodeURIComponent(apiKey)}&reason=Paid`,
         status: `${baseUrl}/api/v1/access/status?mac=${encodeURIComponent(upperMac)}&api_key=${encodeURIComponent(apiKey)}`,
       },
-    };
-  });
+    });
+  }
+
+  return results;
 }

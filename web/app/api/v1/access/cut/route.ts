@@ -4,7 +4,6 @@ import {
   getDnsBlockRule,
   isValidIp,
   isValidMac,
-  isValidSsidId,
   resolveSubscriber,
 } from "@/lib/apiV1";
 
@@ -13,9 +12,7 @@ export const dynamic = "force-dynamic";
 const ALLOWED_METHODS = [
   "auto",
   "firewall",
-  "wifi_acl",
   "identity",
-  "ssid",
   "dns_block",
   "schedule",
   "full",
@@ -28,32 +25,25 @@ async function executeCut(params: {
   ip?: string;
   reason?: string;
   method?: string;
-  ssidInstId?: string;
-  interface?: string;
   start?: string;
   end?: string;
   days?: number[];
 }) {
-  const rawMethod = String(params.method || "auto").trim().toLowerCase() as CutMethod;
-  const method: CutMethod = (ALLOWED_METHODS as readonly string[]).includes(rawMethod)
-    ? rawMethod
-    : "auto";
-
-  const requestedSsid = String(params.ssidInstId || params.interface || "").trim();
-  if (requestedSsid && !isValidSsidId(requestedSsid)) {
+  const rawMethod = String(params.method || "auto").trim().toLowerCase();
+  if (rawMethod === "wifi_acl" || rawMethod === "ssid") {
     return {
       ok: false,
-      status: 400,
-      error: "Invalid ssidInstId. Expected ZTE format like 'DEV.WIFI.AP1' or 'DEV.WIFI.AP2'.",
+      status: 403,
+      error: "طرق الواي فاي (wifi_acl / ssid) مستبعدة — هاد الـ API مخصص لأصحاب الروترات بالكابل فقط.",
     };
   }
 
-  if (!params.mac && !params.ip && !requestedSsid) {
-    return {
-      ok: false,
-      status: 400,
-      error: "Provide at least 'mac', 'ip', or 'ssidInstId'.",
-    };
+  const method: CutMethod = (ALLOWED_METHODS as readonly string[]).includes(rawMethod)
+    ? (rawMethod as CutMethod)
+    : "auto";
+
+  if (!params.mac && !params.ip) {
+    return { ok: false, status: 400, error: "Provide 'mac' or 'ip' for the target sub-router." };
   }
 
   if (params.mac) {
@@ -72,16 +62,23 @@ async function executeCut(params: {
   state.alerts = state.alerts || [];
 
   const resolved = resolveSubscriber(state, params.mac, params.ip);
+  if (resolved.connectionType === "wifi" || (!resolved.isSubRouter && (resolved.knownDev || resolved.wifiInfo || resolved.unknownDev))) {
+    return {
+      ok: false,
+      status: 403,
+      error: "هاد الـ API مخصص لأصحاب الروترات فقط؛ الأجهزة المتصلة بالواي فاي أو الأجهزة الشخصية مستبعدة.",
+    };
+  }
+
   const upperMac = resolved.mac;
   const clientIp = resolved.ip;
-  const clientName = resolved.name || requestedSsid || "Client";
-  const targetSsid = requestedSsid || resolved.ssidInstId || "DEV.WIFI.AP1";
+  const clientName = resolved.name || "Router Client";
 
-  if (!upperMac && method !== "ssid" && method !== "dns_block") {
+  if (!upperMac && method !== "dns_block") {
     return {
       ok: false,
       status: 404,
-      error: "Could not resolve MAC address for this IP/target. Pass 'mac' explicitly.",
+      error: "Could not resolve router MAC address for this IP. Pass 'mac' explicitly.",
     };
   }
 
@@ -89,14 +86,13 @@ async function executeCut(params: {
     return {
       ok: false,
       status: 400,
-      error: "DNS block requires a valid subscriber IP (could not resolve IP for this MAC).",
+      error: "DNS block requires a valid router IP.",
     };
   }
 
   const cleanReason = String(params.reason || "عدم أداء واجب الاشتراك").trim();
   const nowIso = new Date().toISOString();
 
-  // Mark paymentStatus = late in deviceMeta
   if (upperMac) {
     state.deviceMeta = state.deviceMeta || {};
     state.deviceMeta[upperMac] = {
@@ -108,26 +104,7 @@ async function executeCut(params: {
 
   const queuedCommands: string[] = [];
 
-  // 1. Dedicated SSID disable (for sub-routers or dedicated client Wi-Fi AP)
-  if (method === "ssid" || (method === "full" && requestedSsid)) {
-    const ssidToDisable = requestedSsid || resolved.ssidInstId || "DEV.WIFI.AP2";
-    state.commands.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      action: "set_ssid_config",
-      mac: ssidToDisable,
-      name: `قطع SSID: ${clientName}`,
-      instId: ssidToDisable,
-      interface: ssidToDisable,
-      enable: false,
-      createdAt: nowIso,
-    });
-    state.wlanSsids = (state.wlanSsids || []).map((s) =>
-      s.instId === ssidToDisable ? { ...s, enable: false } : s
-    );
-    queuedCommands.push(`set_ssid_config (${ssidToDisable} -> Disabled)`);
-  }
-
-  // 2. ZTE Router Firewall MAC Filter block (works for BOTH cabled sub-routers & Wi-Fi devices)
+  // 1. ZTE Router Firewall MAC Filter block (cuts WAN/internet for the entire sub-router)
   if (upperMac && (method === "auto" || method === "firewall" || method === "full")) {
     const cmd: PendingCommand = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -142,9 +119,6 @@ async function executeCut(params: {
     state.devices = (state.devices || []).map((d) =>
       d.mac.toUpperCase() === upperMac ? { ...d, blocked: true } : d
     );
-    state.wifiClients = (state.wifiClients || []).map((w) =>
-      w.mac.toUpperCase() === upperMac ? { ...w, blocked: true } : w
-    );
     state.unknownDevices = (state.unknownDevices || []).map((u) =>
       u.mac.toUpperCase() === upperMac ? { ...u, blocked: true } : u
     );
@@ -158,46 +132,13 @@ async function executeCut(params: {
     }
   }
 
-  // 3. ZTE Wi-Fi L2 ACL Kick (for Wi-Fi clients/routers on DEV.WIFI.AP1..8)
-  const shouldWifiAcl =
-    upperMac &&
-    (method === "wifi_acl" ||
-      method === "full" ||
-      (method === "auto" && resolved.connectionType === "wifi"));
-  if (shouldWifiAcl) {
-    state.commands.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      action: "wifi_acl_block",
-      mac: upperMac,
-      name: clientName,
-      interface: targetSsid,
-      createdAt: nowIso,
-    });
-    queuedCommands.push(`wifi_acl_kick (${upperMac} on ${targetSsid})`);
-
-    state.wlanAclRules = state.wlanAclRules || [];
-    if (
-      !state.wlanAclRules.some(
-        (r) => r.mac.toUpperCase() === upperMac && (r.interface || "DEV.WIFI.AP1") === targetSsid
-      )
-    ) {
-      state.wlanAclRules.push({
-        instId: "pending",
-        mac: upperMac,
-        name: clientName,
-        interface: targetSsid,
-      });
-    }
-  }
-
-  // 4. Identity Engine Persistent DNA Ban (anti-MAC-spoofing)
+  // 2. Identity Engine Persistent DNA Ban
   if (upperMac && (method === "auto" || method === "identity" || method === "full")) {
     state.commands.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       action: "auto_track_ban",
       mac: upperMac,
       name: clientName,
-      interface: targetSsid,
       createdAt: nowIso,
     });
     queuedCommands.push(`identity_tracker_ban (${upperMac})`);
@@ -209,14 +150,13 @@ async function executeCut(params: {
         sourceMac: upperMac,
         name: clientName,
         bannedMacs: [upperMac],
-        blockTypes: resolved.connectionType === "wifi" ? ["firewall", "wifi_acl"] : ["firewall"],
-        interface: targetSsid,
+        blockTypes: ["firewall"],
         createdAt: nowIso,
       });
     }
   }
 
-  // 5. AdGuard DNS Full Cutoff for Client IP
+  // 3. AdGuard DNS Cutoff for the sub-router IP
   if ((method === "dns_block" || method === "full") && clientIp && isValidIp(clientIp)) {
     const blockRule = getDnsBlockRule(clientIp);
     const prevRules = state.dnsFilter?.userRules || [];
@@ -235,7 +175,7 @@ async function executeCut(params: {
     queuedCommands.push(`agh_dns_block (${blockRule})`);
   }
 
-  // 6. Recurring Schedule Cutoff (TimeRule synced to agent)
+  // 4. Recurring Schedule Cutoff
   if (upperMac && method === "schedule") {
     const startVal = String(params.start || "23:00").trim();
     const endVal = String(params.end || "07:00").trim();
@@ -261,9 +201,9 @@ async function executeCut(params: {
 
   state.alerts.unshift({
     type: "billing_cut",
-    mac: upperMac || requestedSsid || "ROUTER",
+    mac: upperMac || "ROUTER",
     name: clientName,
-    message: `تم قطع الإنترنت (${method}) بواسطة نظام الفوترة. السبب: ${cleanReason}`,
+    message: `تم قطع الإنترنت على صاحب الروتر (${method}). السبب: ${cleanReason}`,
     at: nowIso,
   });
   state.alerts = state.alerts.slice(0, 60);
@@ -278,21 +218,18 @@ async function executeCut(params: {
       mac: upperMac || null,
       ip: clientIp || null,
       name: clientName,
-      isSubRouter: resolved.isSubRouter,
-      connectionType: resolved.connectionType,
+      isSubRouter: true,
+      connectionType: "cable",
       interface: resolved.interfaceLabel,
       reason: cleanReason,
       methodApplied: method,
       executedAt: nowIso,
     },
     queuedCommands,
-    message: `تم قطع الإنترنت على ${clientName} بنجاح عبر ${queuedCommands.length} إجراءات.`,
+    message: `تم قطع الإنترنت على روتر ${clientName} بنجاح.`,
   };
 }
 
-/**
- * POST /api/v1/access/cut
- */
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
@@ -312,9 +249,6 @@ export async function POST(req: NextRequest) {
   }
 }
 
-/**
- * GET /api/v1/access/cut?mac=AA:BB:CC:DD:EE:FF&method=auto&api_key=...&reason=...
- */
 export async function GET(req: NextRequest) {
   const auth = authorizeApiKey(req);
   if (!auth.ok) {
@@ -327,8 +261,6 @@ export async function GET(req: NextRequest) {
     ip: searchParams.get("ip") || undefined,
     reason: searchParams.get("reason") || undefined,
     method: searchParams.get("method") || "auto",
-    ssidInstId: searchParams.get("ssidInstId") || undefined,
-    interface: searchParams.get("interface") || undefined,
     start: searchParams.get("start") || undefined,
     end: searchParams.get("end") || undefined,
   });

@@ -11,9 +11,8 @@ interface ApiSubscriber {
   category: string;
   isSubRouter: boolean;
   isRegistered: boolean;
-  connectionType: "cable" | "wifi";
+  connectionType: "cable";
   interface: string;
-  ssidInstId: string | null;
   isOnline: boolean;
   isBlocked: boolean;
   paymentStatus: "paid" | "late";
@@ -30,22 +29,18 @@ interface ApiSubscriber {
 type CutMethodOption =
   | "auto"
   | "firewall"
-  | "wifi_acl"
   | "identity"
-  | "ssid"
   | "dns_block"
   | "schedule"
   | "full";
 
 const CUT_METHOD_LABELS: Record<CutMethodOption, string> = {
-  auto: "تلقائي ذكي (Firewall + Wi-Fi + DNA)",
-  firewall: "جدار حماية ZTE (أفضل للروترات بالكابل)",
-  wifi_acl: "حظر الواي فاي المباشر (L2 ACL)",
-  identity: "حظر دائم بالبصمة (ضد تغيير MAC)",
-  ssid: "إطفاء SSID مخصص",
-  dns_block: "حظر DNS كامل (AdGuard)",
+  auto: "قطع تلقائي للروتر (Firewall + DNA)",
+  firewall: "جدار حماية ZTE (حظر الروتر بالكابل)",
+  identity: "حظر دائم بالبصمة (Identity Engine)",
+  dns_block: "حظر DNS كامل للروتر (AdGuard)",
   schedule: "قطع تلقائي مجدول (23:00-07:00)",
-  full: "قطع شامل بجميع الطبقات",
+  full: "قطع شامل بجميع الطبقات (Firewall + DNA + DNS)",
 };
 
 export function BentoApiView() {
@@ -55,10 +50,8 @@ export function BentoApiView() {
   const [subscribers, setSubscribers] = useState<ApiSubscriber[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [filterMode, setFilterMode] = useState<"all" | "routers" | "late" | "cut">("all");
+  const [filterMode, setFilterMode] = useState<"all" | "online" | "late" | "cut">("all");
   const [selectedMethod, setSelectedMethod] = useState<CutMethodOption>("auto");
-  const [targetSsidId, setTargetSsidId] = useState<string>("DEV.WIFI.AP2");
-  const [ssids, setSsids] = useState<Array<{ instId: string; essid: string; band: string; enable: boolean }>>([]);
   const [testResult, setTestResult] = useState<string>("");
 
   const origin =
@@ -78,16 +71,10 @@ export function BentoApiView() {
         if (docs?.authentication?.masterApiKey) {
           setApiKey(docs.authentication.masterApiKey);
         }
-        if (Array.isArray(docs?.ssids)) {
-          setSsids(docs.ssids);
-        }
       }
       if (subsRes.ok) {
         const subsData = await subsRes.json();
         setSubscribers(subsData?.subscribers || []);
-        if (Array.isArray(subsData?.ssids) && subsData.ssids.length > 0) {
-          setSsids(subsData.ssids);
-        }
       }
     } finally {
       setLoading(false);
@@ -109,17 +96,13 @@ export function BentoApiView() {
 
   const buildCutUrl = (mac: string) => {
     const keyPart = apiKey || "YOUR_API_KEY";
-    const extraSsid =
-      selectedMethod === "ssid" ? `&ssidInstId=${encodeURIComponent(targetSsidId)}` : "";
     const extraSched = selectedMethod === "schedule" ? "&start=23:00&end=07:00" : "";
-    return `${origin}/api/v1/access/cut?mac=${encodeURIComponent(mac)}&method=${selectedMethod}${extraSsid}${extraSched}&api_key=${encodeURIComponent(keyPart)}&reason=Unpaid`;
+    return `${origin}/api/v1/access/cut?mac=${encodeURIComponent(mac)}&method=${selectedMethod}${extraSched}&api_key=${encodeURIComponent(keyPart)}&reason=Unpaid`;
   };
 
   const buildRestoreUrl = (mac: string) => {
     const keyPart = apiKey || "YOUR_API_KEY";
-    const extraSsid =
-      selectedMethod === "ssid" ? `&ssidInstId=${encodeURIComponent(targetSsidId)}` : "";
-    return `${origin}/api/v1/access/restore?mac=${encodeURIComponent(mac)}${extraSsid}&api_key=${encodeURIComponent(keyPart)}&reason=Paid`;
+    return `${origin}/api/v1/access/restore?mac=${encodeURIComponent(mac)}&api_key=${encodeURIComponent(keyPart)}&reason=Paid`;
   };
 
   const testEndpoint = async (url: string) => {
@@ -136,7 +119,7 @@ export function BentoApiView() {
   const filteredSubs = useMemo(() => {
     const q = search.trim().toLowerCase();
     return subscribers.filter((s) => {
-      if (filterMode === "routers" && !s.isSubRouter) return false;
+      if (filterMode === "online" && !s.isOnline) return false;
       if (filterMode === "late" && s.paymentStatus !== "late") return false;
       if (filterMode === "cut" && !s.isBlocked) return false;
       if (!q) return true;
@@ -149,11 +132,6 @@ export function BentoApiView() {
     });
   }, [subscribers, search, filterMode]);
 
-  const routerCount = useMemo(
-    () => subscribers.filter((s) => s.isSubRouter).length,
-    [subscribers]
-  );
-
   return (
     <div className="flex flex-col gap-5">
       {/* 1. Master API Key & Quick Integration Card */}
@@ -162,14 +140,14 @@ export function BentoApiView() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="bg-[#D7F25C] text-[#14121F] text-[11px] font-[900] px-3 py-0.5 rounded-[999px]">
-                API v1 جاهز
+                أصحاب الروترات فقط
               </span>
               <h2 className="text-[20px] font-[900]">
-                نظام الـ API لربط الفوترة والأتمتة الخارجية
+                API الفوترة والأتمتة للروترات الفرعية
               </h2>
             </div>
             <p className="text-[12.5px] font-[600] text-white/75 mt-1">
-              اعطِ هاد الـ API Key لأي أداة خارجية (برنامج الفوترة، بوت تيليجرام، n8n، Make) باش تقطع وترجع الإنترنت أوتوماتيكياً على أي مشترك أو روتر فرعي.
+              مخصص فقط لأصحاب الروترات الموصولة بالكابل (TP-Link / Tenda / Belkin) باش تقطع وترجع ليهم الإنترنت أوتوماتيكياً عند عدم الأداء — المتصلين بالواي فاي مستبعدين بالكامل.
             </p>
           </div>
 
@@ -228,22 +206,22 @@ export function BentoApiView() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11.5px]">
           {[
             {
-              title: "1. لائحة المشتركين والروترات",
+              title: "1. لائحة أصحاب الروترات",
               method: "GET / POST",
               url: `${origin}/api/v1/subscribers?api_key=${apiKey || "..."}`,
             },
             {
-              title: "2. قطع الإنترنت (تلقائي)",
+              title: "2. قطع الإنترنت على روتر",
               method: "GET / POST",
               url: `${origin}/api/v1/access/cut?mac=MAC&method=auto&api_key=${apiKey || "..."}`,
             },
             {
-              title: "3. إرجاع الإنترنت بعد الأداء",
+              title: "3. إرجاع الإنترنت للروتر",
               method: "GET / POST",
               url: `${origin}/api/v1/access/restore?mac=MAC&api_key=${apiKey || "..."}`,
             },
             {
-              title: "4. تحكم كامل في الروتر (SSID/DNS/IP)",
+              title: "4. حالة الروتر وتثبيت IP",
               method: "GET / POST",
               url: `${origin}/api/v1/router?api_key=${apiKey || "..."}`,
             },
@@ -270,15 +248,15 @@ export function BentoApiView() {
         </div>
       </div>
 
-      {/* 2. Cut Method Configuration + Subscribers Quick Copy Table */}
+      {/* 2. Cut Method Configuration + Router Subscribers Table */}
       <div className="bento-card bg-white text-[#14121F] flex flex-col gap-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 className="text-[18px] font-[900]">
-              روابط القطع والإرجاع الجاهزة لكل مشترك وروتر ({subscribers.length})
+              روابط القطع والإرجاع لأصحاب الروترات ({subscribers.length} روتر)
             </h3>
             <p className="text-[12px] font-[600] text-[#6B6880]">
-              اختر طريقة القطع المناسبة لروترات الناس ثم انسخ رابط القطع أو الإرجاع الجاهز لاستعماله في نظامك الخارجي
+              اختر وسيلة القطع ثم انسخ الرابط الجاهز لكل روتر فرعي لربطه بنظام الفوترة
             </p>
           </div>
 
@@ -294,26 +272,6 @@ export function BentoApiView() {
                 </option>
               ))}
             </select>
-
-            {selectedMethod === "ssid" && (
-              <select
-                value={targetSsidId}
-                onChange={(e) => setTargetSsidId(e.target.value)}
-                className="h-9 px-3 rounded-[999px] bg-[#F6F6FA] border border-[#E2E0EE] text-[12px] font-[800] ltr-num"
-              >
-                {(ssids.length > 0
-                  ? ssids
-                  : [
-                      { instId: "DEV.WIFI.AP1", essid: "SSID1", band: "2.4GHz" },
-                      { instId: "DEV.WIFI.AP2", essid: "SSID2", band: "2.4GHz" },
-                    ]
-                ).map((s) => (
-                  <option key={s.instId} value={s.instId}>
-                    {s.essid} ({s.instId})
-                  </option>
-                ))}
-              </select>
-            )}
           </div>
         </div>
 
@@ -322,9 +280,9 @@ export function BentoApiView() {
           <div className="flex items-center gap-1.5 flex-wrap">
             {[
               { id: "all", label: `الكل (${subscribers.length})` },
-              { id: "routers", label: `الروترات الفرعية (${routerCount})` },
-              { id: "late", label: `متأخر عن الأداء (${subscribers.filter((s) => s.paymentStatus === "late").length})` },
-              { id: "cut", label: `مقطوع حالياً (${subscribers.filter((s) => s.isBlocked).length})` },
+              { id: "online", label: `متصل (${subscribers.filter((s) => s.isOnline).length})` },
+              { id: "late", label: `غير مؤدى (${subscribers.filter((s) => s.paymentStatus === "late").length})` },
+              { id: "cut", label: `مقطوع (${subscribers.filter((s) => s.isBlocked).length})` },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -345,23 +303,23 @@ export function BentoApiView() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="ابحث بالاسم، IP، MAC أو نوع الروتر..."
+            placeholder="ابحث باسم صاحب الروتر، IP، أو MAC..."
             className="h-9 px-3.5 rounded-[999px] bg-[#F6F6FA] border border-[#EEF0F5] text-[12px] font-[700] min-w-[220px]"
           />
         </div>
 
-        {/* Subscribers Table */}
+        {/* Router Subscribers Table */}
         {loading ? (
           <div className="py-8 text-center text-[13px] font-[700] text-[#6B6880]">
-            جاري تحميل قائمة المشتركين والروترات...
+            جاري تحميل قائمة أصحاب الروترات...
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-right border-collapse text-[12px]">
               <thead>
                 <tr className="border-b border-[#EEF0F5] text-[#6B6880] font-[800]">
-                  <th className="py-2.5 px-2">المشترك / الروتر</th>
-                  <th className="py-2.5 px-2">الاتصال والمنفذ</th>
+                  <th className="py-2.5 px-2">صاحب الروتر</th>
+                  <th className="py-2.5 px-2">المنفذ (LAN)</th>
                   <th className="py-2.5 px-2">IP & MAC</th>
                   <th className="py-2.5 px-2">الحالة والأداء</th>
                   <th className="py-2.5 px-2">روابط الـ API الجاهزة</th>
@@ -373,18 +331,15 @@ export function BentoApiView() {
                     <td className="py-2.5 px-2">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-[900] text-[13px] text-[#14121F]">{s.name}</span>
-                        {s.isSubRouter && (
-                          <span className="bg-[#F0EFF8] text-[#5B3DF5] text-[10px] font-[900] px-2 py-0.5 rounded-[999px]">
-                            روتر فرعي
-                          </span>
-                        )}
+                        <span className="bg-[#F0EFF8] text-[#5B3DF5] text-[10px] font-[900] px-2 py-0.5 rounded-[999px]">
+                          روتر
+                        </span>
                       </div>
                       <span className="text-[11px] font-[600] text-[#6B6880] block">{s.vendor}</span>
                     </td>
                     <td className="py-2.5 px-2 ltr-num">
                       <span className="bg-[#F6F6FA] text-[#14121F] text-[11px] font-[800] px-2.5 py-0.5 rounded-[999px]">
-                        {s.connectionType === "wifi" ? "📶 " : "🔌 "}
-                        {s.interface}
+                        🔌 {s.interface}
                       </span>
                     </td>
                     <td className="py-2.5 px-2 ltr-num">

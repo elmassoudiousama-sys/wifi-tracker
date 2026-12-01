@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * GET /api/v1/access/status?mac=AA:BB:CC:DD:EE:FF
- * Checks current connection, router category, and cutoff status for a specific subscriber.
+ * Checks current connection and cutoff status for a Sub-Router subscriber.
  */
 export async function GET(req: NextRequest) {
   const auth = authorizeApiKey(req);
@@ -32,17 +32,23 @@ export async function GET(req: NextRequest) {
 
   const state = await readState();
   const resolved = resolveSubscriber(state, targetMac, targetIp);
+  if (resolved.connectionType === "wifi" || (!resolved.isSubRouter && (resolved.knownDev || resolved.wifiInfo || resolved.unknownDev))) {
+    return NextResponse.json(
+      {
+        error:
+          "هاد الـ API مخصص لأصحاب الروترات فقط؛ الأجهزة المتصلة بالواي فاي أو الأجهزة الشخصية مستبعدة.",
+      },
+      { status: 403 }
+    );
+  }
+
   const upperMac = resolved.mac;
   const clientIp = resolved.ip;
 
   const isFirewallBlocked =
     (state.blockedRules || []).some((r) => normalizeMac(r.mac) === upperMac) ||
     Boolean(resolved.knownDev?.blocked) ||
-    Boolean(resolved.wifiInfo?.blocked) ||
     Boolean(resolved.unknownDev?.blocked);
-  const isWifiAclBlocked = (state.wlanAclRules || []).some(
-    (r) => normalizeMac(r.mac) === upperMac
-  );
   const isIdentityBanned = (state.bannedIdentities || []).some(
     (b) => normalizeMac(b.sourceMac) === upperMac
   );
@@ -54,18 +60,19 @@ export async function GET(req: NextRequest) {
     (r) => normalizeMac(r.mac) === upperMac
   );
 
-  const isCut = isFirewallBlocked || isWifiAclBlocked || isIdentityBanned || isDnsBlocked;
-  const isOnline = Boolean(resolved.knownDev?.online || resolved.wifiInfo || resolved.unknownDev);
+  const isCut = isFirewallBlocked || isIdentityBanned || isDnsBlocked;
+  const isOnline = Boolean(resolved.knownDev?.online || resolved.unknownDev);
   const meta = (state.deviceMeta || {})[upperMac] || {};
 
   return NextResponse.json({
     ok: true,
+    scope: "sub_routers_only",
     agentStatus: getAgentStatus(state),
     subscriber: {
       mac: upperMac,
       ip: clientIp || "0.0.0.0",
       name: resolved.name,
-      isSubRouter: resolved.isSubRouter,
+      isSubRouter: true,
       isRegistered: resolved.isRegistered,
       paymentStatus: meta.paymentStatus || (isCut ? "late" : "paid"),
       isOnline,
@@ -74,20 +81,15 @@ export async function GET(req: NextRequest) {
       dhcpPinned,
       blockDetails: {
         firewallBlocked: isFirewallBlocked,
-        wifiAclBlocked: isWifiAclBlocked,
         identityBanned: isIdentityBanned,
         dnsBlocked: isDnsBlocked,
         timeRuleActive: hasTimeRule,
       },
       connection: {
-        type: resolved.connectionType,
+        type: "cable",
         portOrSsid: resolved.interfaceLabel,
-        ssidInstId: resolved.ssidInstId || null,
-        rssi: resolved.wifiInfo?.rssi || null,
-        txRate: resolved.wifiInfo?.txRate || null,
-        rxRate: resolved.wifiInfo?.rxRate || null,
       },
-      linkTime: resolved.knownDev?.linkTime || resolved.wifiInfo?.linkTime || null,
+      linkTime: resolved.knownDev?.linkTime || null,
     },
   });
 }
