@@ -1,32 +1,53 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeApiKey, readState, writeState } from "@/lib/store";
+import {
+  getDnsBlockRule,
+  isValidIp,
+  isValidMac,
+  isValidSsidId,
+  resolveSubscriber,
+} from "@/lib/apiV1";
 
 export const dynamic = "force-dynamic";
 
 async function executeRestore(params: {
   mac?: string;
+  ip?: string;
   reason?: string;
   ssidInstId?: string;
+  clearSchedule?: boolean;
 }) {
-  const { mac, reason, ssidInstId } = params;
-  if (!mac && !ssidInstId) {
-    return { ok: false, status: 400, error: "Either 'mac' or 'ssidInstId' is required" };
+  const requestedSsid = String(params.ssidInstId || "").trim();
+  if (requestedSsid && !isValidSsidId(requestedSsid)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Invalid ssidInstId. Expected ZTE format like 'DEV.WIFI.AP1'.",
+    };
+  }
+
+  if (!params.mac && !params.ip && !requestedSsid) {
+    return { ok: false, status: 400, error: "Either 'mac', 'ip', or 'ssidInstId' is required" };
+  }
+
+  if (params.mac) {
+    const cleaned = String(params.mac).trim().toUpperCase().replace(/-/g, ":");
+    if (!isValidMac(cleaned)) {
+      return { ok: false, status: 400, error: "Invalid MAC address format" };
+    }
   }
 
   const state = await readState();
   state.commands = state.commands || [];
   state.alerts = state.alerts || [];
 
-  const upperMac = mac ? String(mac).trim().toUpperCase() : "";
-  const cleanReason = String(reason || "تم استلام واجب الاشتراك").trim();
+  const resolved = resolveSubscriber(state, params.mac, params.ip);
+  const upperMac = resolved.mac;
+  const clientIp = resolved.ip;
+  const clientName = resolved.name || requestedSsid || "Client";
+  const cleanReason = String(params.reason || "تم استلام واجب الاشتراك").trim();
   const nowIso = new Date().toISOString();
 
-  const meta = (state.deviceMeta || {})[upperMac] || {};
-  const knownDev = (state.devices || []).find((d) => d.mac.toUpperCase() === upperMac);
-  const wifiDev = (state.wifiClients || []).find((w) => w.mac.toUpperCase() === upperMac);
-  const clientName = (meta.name || knownDev?.name || wifiDev?.hostname || upperMac || ssidInstId || "Client") as string;
-
-  // Update payment status to paid in meta
   if (upperMac) {
     state.deviceMeta = state.deviceMeta || {};
     state.deviceMeta[upperMac] = {
@@ -39,21 +60,25 @@ async function executeRestore(params: {
   const queuedCommands: string[] = [];
 
   // 1. Re-enable SSID if provided
-  if (ssidInstId) {
+  if (requestedSsid) {
     state.commands.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       action: "set_ssid_config",
-      mac: ssidInstId,
+      mac: requestedSsid,
       name: `تشغيل SSID: ${clientName}`,
-      interface: ssidInstId,
+      instId: requestedSsid,
+      interface: requestedSsid,
       enable: true,
       createdAt: nowIso,
     });
-    queuedCommands.push(`set_ssid_config (${ssidInstId} -> Enabled)`);
+    state.wlanSsids = (state.wlanSsids || []).map((s) =>
+      s.instId === requestedSsid ? { ...s, enable: true } : s
+    );
+    queuedCommands.push(`set_ssid_config (${requestedSsid} -> Enabled)`);
   }
 
   if (upperMac) {
-    // 2. Unblock from Router Firewall
+    // 2. Unblock from ZTE Router Firewall
     const existingBlock = (state.blockedRules || []).find(
       (r) => r.mac.toUpperCase() === upperMac
     );
@@ -67,23 +92,38 @@ async function executeRestore(params: {
     });
     queuedCommands.push(`firewall_unblock (${upperMac})`);
 
-    // 3. Unblock from Wi-Fi ACL
-    const existingWifiAcl = (state.wlanAclRules || []).find(
+    // 3. Unblock from Wi-Fi L2 ACL (all matching rules for this MAC)
+    const matchingAcl = (state.wlanAclRules || []).filter(
       (r) => r.mac.toUpperCase() === upperMac
     );
-    state.commands.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      action: "wifi_acl_unblock",
-      mac: upperMac,
-      name: clientName,
-      instId: existingWifiAcl?.instId,
-      createdAt: nowIso,
-    });
+    if (matchingAcl.length > 0) {
+      for (const acl of matchingAcl) {
+        state.commands.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          action: "wifi_acl_unblock",
+          mac: upperMac,
+          name: clientName,
+          instId: acl.instId,
+          interface: acl.interface,
+          createdAt: nowIso,
+        });
+      }
+    } else {
+      state.commands.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        action: "wifi_acl_unblock",
+        mac: upperMac,
+        name: clientName,
+        createdAt: nowIso,
+      });
+    }
     queuedCommands.push(`wifi_acl_unblock (${upperMac})`);
 
     // 4. Unban from Identity Engine
     const existingBanned = (state.bannedIdentities || []).find(
-      (b) => b.sourceMac.toUpperCase() === upperMac
+      (b) =>
+        b.sourceMac.toUpperCase() === upperMac ||
+        (b.bannedMacs || []).some((m) => m.toUpperCase() === upperMac)
     );
     if (existingBanned) {
       state.commands.push({
@@ -97,12 +137,21 @@ async function executeRestore(params: {
       queuedCommands.push(`identity_tracker_unban (${upperMac})`);
     }
 
-    // Optimistic updates
+    // 5. Remove time schedule rules if clearSchedule !== false
+    if (params.clearSchedule !== false && (state.timeRules || []).some((r) => r.mac.toUpperCase() === upperMac)) {
+      state.timeRules = (state.timeRules || []).filter((r) => r.mac.toUpperCase() !== upperMac);
+      queuedCommands.push(`time_rule_cleared (${upperMac})`);
+    }
+
+    // Optimistic state updates
     state.devices = (state.devices || []).map((d) =>
       d.mac.toUpperCase() === upperMac ? { ...d, blocked: false } : d
     );
     state.wifiClients = (state.wifiClients || []).map((w) =>
       w.mac.toUpperCase() === upperMac ? { ...w, blocked: false } : w
+    );
+    state.unknownDevices = (state.unknownDevices || []).map((u) =>
+      u.mac.toUpperCase() === upperMac ? { ...u, blocked: false } : u
     );
     state.blockedRules = (state.blockedRules || []).filter(
       (r) => r.mac.toUpperCase() !== upperMac
@@ -111,18 +160,41 @@ async function executeRestore(params: {
       (r) => r.mac.toUpperCase() !== upperMac
     );
     state.bannedIdentities = (state.bannedIdentities || []).filter(
-      (b) => b.sourceMac.toUpperCase() !== upperMac
+      (b) =>
+        b.sourceMac.toUpperCase() !== upperMac &&
+        !(b.bannedMacs || []).some((m) => m.toUpperCase() === upperMac)
     );
   }
 
-  // Add audit log alert in dashboard
+  // 6. Remove AdGuard DNS block rule for this client IP if present
+  if (clientIp && isValidIp(clientIp)) {
+    const targetRule = getDnsBlockRule(clientIp);
+    const prevRules = state.dnsFilter?.userRules || [];
+    if (prevRules.includes(targetRule)) {
+      const nextRules = prevRules.filter((r) => r !== targetRule);
+      state.commands.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        action: "agh_set_rules",
+        mac: "AGH_RULES",
+        name: `DNS Restore (${clientName})`,
+        rules: nextRules,
+        createdAt: nowIso,
+      });
+      if (state.dnsFilter) {
+        state.dnsFilter = { ...state.dnsFilter, userRules: nextRules };
+      }
+      queuedCommands.push(`agh_dns_unblock (${clientIp})`);
+    }
+  }
+
   state.alerts.unshift({
     type: "billing_restore",
-    mac: upperMac || ssidInstId || "ROUTER",
+    mac: upperMac || requestedSsid || "ROUTER",
     name: clientName,
     message: `تم استرجاع الإنترنت بعد استلام الأداء. السبب: ${cleanReason}`,
     at: nowIso,
   });
+  state.alerts = state.alerts.slice(0, 60);
 
   state.devicesDirty = true;
   await writeState(state);
@@ -131,8 +203,10 @@ async function executeRestore(params: {
     ok: true,
     status: "restored",
     client: {
-      mac: upperMac,
+      mac: upperMac || null,
+      ip: clientIp || null,
       name: clientName,
+      isSubRouter: resolved.isSubRouter,
       reason: cleanReason,
       executedAt: nowIso,
     },
@@ -165,7 +239,6 @@ export async function POST(req: NextRequest) {
 
 /**
  * GET /api/v1/access/restore?mac=AA:BB:CC:DD:EE:FF&api_key=...&reason=...
- * Allows simple 1-click webhooks or URL calls.
  */
 export async function GET(req: NextRequest) {
   const auth = authorizeApiKey(req);
@@ -174,11 +247,15 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
-  const mac = searchParams.get("mac") || undefined;
-  const reason = searchParams.get("reason") || undefined;
-  const ssidInstId = searchParams.get("ssidInstId") || undefined;
+  const clearSchedParam = searchParams.get("clearSchedule");
+  const res = await executeRestore({
+    mac: searchParams.get("mac") || undefined,
+    ip: searchParams.get("ip") || undefined,
+    reason: searchParams.get("reason") || undefined,
+    ssidInstId: searchParams.get("ssidInstId") || undefined,
+    clearSchedule: clearSchedParam === "false" ? false : true,
+  });
 
-  const res = await executeRestore({ mac, reason, ssidInstId });
   if (!res.ok) {
     return NextResponse.json({ error: res.error }, { status: Number(res.status) || 400 });
   }

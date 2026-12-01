@@ -60,6 +60,7 @@ export function Header() {
     { id: "gateway", name: "البوابة", count: webEquipment.length },
     { id: "security", name: "الأمان", count: totalSecurityCount },
     { id: "dns", name: "DNS والمواقع", count: state?.dnsFilter?.userRules?.length || undefined },
+    { id: "api", name: "API والفوترة" },
     { id: "activity", name: "السجل", count: totalActivityCount },
   ];
 

@@ -537,6 +537,14 @@ interface AuthLockoutEntry {
   lastFailAt?: number;
 }
 
+export function getBillingApiKey(): string {
+  return (
+    process.env.BILLING_API_KEY ||
+    process.env.EXTERNAL_API_KEY ||
+    "wifi_billing_sec_7a9f2e8d41b6c0e5"
+  ).trim();
+}
+
 export function isAuthorizedApiKey(req: Request, bodyApiKey?: string): boolean {
   let urlApiKey = "";
   try {
@@ -553,7 +561,6 @@ export function isAuthorizedApiKey(req: Request, bodyApiKey?: string): boolean {
   const authHeader = req.headers.get("authorization") || "";
   const apiKeyHeader =
     req.headers.get("x-api-key") || req.headers.get("api-key") || "";
-  const adminPassHeader = req.headers.get("x-admin-password") || "";
 
   const token = authHeader.startsWith("Bearer ")
     ? authHeader.slice(7).trim()
@@ -562,20 +569,22 @@ export function isAuthorizedApiKey(req: Request, bodyApiKey?: string): boolean {
     urlApiKey ||
     (bodyApiKey || "").trim() ||
     apiKeyHeader ||
-    token ||
-    adminPassHeader
+    token
   ).trim();
-  if (!candidate) return false;
 
-  const validKeys = [
-    process.env.BILLING_API_KEY,
-    process.env.EXTERNAL_API_KEY,
-    process.env.AGENT_SECRET,
-    process.env.ADMIN_PASSWORD,
-    "wifi_billing_sec_7a9f2e8d41b6c0e5",
-  ].filter(Boolean) as string[];
+  if (candidate) {
+    const validKeys = [
+      process.env.BILLING_API_KEY,
+      process.env.EXTERNAL_API_KEY,
+      process.env.AGENT_SECRET,
+      "wifi_billing_sec_7a9f2e8d41b6c0e5",
+    ].filter(Boolean) as string[];
 
-  return validKeys.includes(candidate);
+    if (validKeys.includes(candidate)) return true;
+  }
+
+  // Also allow authenticated dashboard admin sessions via x-admin-password header
+  return isAuthorizedAdmin(req);
 }
 
 export function authorizeApiKey(
@@ -592,7 +601,7 @@ export function authorizeApiKey(
   return { ok: true };
 }
 
-function isAuthorizedAdmin(req: Request): boolean {
+export function isAuthorizedAdmin(req: Request): boolean {
   const pass =
     process.env.ADMIN_PASSWORD ||
     (process.env.NODE_ENV !== "production" ? "dev-admin" : "");

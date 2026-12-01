@@ -10,6 +10,7 @@ import { BentoGatewayView } from "./BentoGatewayView";
 import { BentoSecurityView } from "./BentoSecurityView";
 import { BentoDnsView } from "./BentoDnsView";
 import { BentoActivityView } from "./BentoActivityView";
+import { BentoApiView } from "./BentoApiView";
 import { DeviceDrawer } from "@/components/dashboard/modals/DeviceDrawer";
 import { DeviceModal } from "@/components/dashboard/modals/DeviceModal";
 import { RebootModal } from "@/components/dashboard/modals/RebootModal";
@@ -36,6 +37,7 @@ export default function BentoDashboard() {
         {view === "gateway" && <BentoGatewayView />}
         {view === "security" && <BentoSecurityView />}
         {view === "dns" && <BentoDnsView />}
+        {view === "api" && <BentoApiView />}
         {view === "activity" && <BentoActivityView />}
       </main>
 

@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { authorizeApiKey, readState, mergeDevicesWithMeta } from "@/lib/store";
+import { authorizeApiKey, readState } from "@/lib/store";
+import {
+  getAgentStatus,
+  isIpDnsBlocked,
+  normalizeMac,
+  resolveSubscriber,
+} from "@/lib/apiV1";
 
 export const dynamic = "force-dynamic";
 
 /**
  * GET /api/v1/access/status?mac=AA:BB:CC:DD:EE:FF
- * Checks current connection and cutoff status for a specific subscriber.
+ * Checks current connection, router category, and cutoff status for a specific subscriber.
  */
 export async function GET(req: NextRequest) {
   const auth = authorizeApiKey(req);
@@ -25,55 +31,63 @@ export async function GET(req: NextRequest) {
   }
 
   const state = await readState();
-  const metaMap = state.deviceMeta || {};
-  const knownDevices = mergeDevicesWithMeta(state.devices || [], metaMap);
+  const resolved = resolveSubscriber(state, targetMac, targetIp);
+  const upperMac = resolved.mac;
+  const clientIp = resolved.ip;
 
-  const matched = knownDevices.find((d) => {
-    if (targetMac && d.mac.toUpperCase() === targetMac) return true;
-    if (targetIp && (d.ip === targetIp || d.expectedIp === targetIp)) return true;
-    return false;
-  });
+  const isFirewallBlocked =
+    (state.blockedRules || []).some((r) => normalizeMac(r.mac) === upperMac) ||
+    Boolean(resolved.knownDev?.blocked) ||
+    Boolean(resolved.wifiInfo?.blocked) ||
+    Boolean(resolved.unknownDev?.blocked);
+  const isWifiAclBlocked = (state.wlanAclRules || []).some(
+    (r) => normalizeMac(r.mac) === upperMac
+  );
+  const isIdentityBanned = (state.bannedIdentities || []).some(
+    (b) => normalizeMac(b.sourceMac) === upperMac
+  );
+  const isDnsBlocked = isIpDnsBlocked(state, clientIp);
+  const hasTimeRule = (state.timeRules || []).some(
+    (t) => t.enabled && normalizeMac(t.mac) === upperMac
+  );
+  const dhcpPinned = (state.dhcpStaticRules || []).some(
+    (r) => normalizeMac(r.mac) === upperMac
+  );
 
-  const wifiInfo = (state.wifiClients || []).find((w) => {
-    if (targetMac && w.mac.toUpperCase() === targetMac) return true;
-    if (targetIp && w.ip === targetIp) return true;
-    return false;
-  });
-
-  const upperMac = targetMac || matched?.mac.toUpperCase() || wifiInfo?.mac.toUpperCase() || "";
-
-  const isFirewallBlocked = (state.blockedRules || []).some((r) => r.mac.toUpperCase() === upperMac);
-  const isWifiAclBlocked = (state.wlanAclRules || []).some((r) => r.mac.toUpperCase() === upperMac);
-  const isIdentityBanned = (state.bannedIdentities || []).some((b) => b.sourceMac.toUpperCase() === upperMac);
-  const isCut = isFirewallBlocked || isWifiAclBlocked || isIdentityBanned;
-
-  const isOnline = Boolean(matched?.online || wifiInfo);
-  const meta = metaMap[upperMac] || {};
-  const name = meta.name || matched?.name || wifiInfo?.hostname || "مشترك";
+  const isCut = isFirewallBlocked || isWifiAclBlocked || isIdentityBanned || isDnsBlocked;
+  const isOnline = Boolean(resolved.knownDev?.online || resolved.wifiInfo || resolved.unknownDev);
+  const meta = (state.deviceMeta || {})[upperMac] || {};
 
   return NextResponse.json({
     ok: true,
+    agentStatus: getAgentStatus(state),
     subscriber: {
       mac: upperMac,
-      ip: wifiInfo?.ip || matched?.ip || matched?.expectedIp || "0.0.0.0",
-      name,
-      paymentStatus: meta.paymentStatus || "paid",
+      ip: clientIp || "0.0.0.0",
+      name: resolved.name,
+      isSubRouter: resolved.isSubRouter,
+      isRegistered: resolved.isRegistered,
+      paymentStatus: meta.paymentStatus || (isCut ? "late" : "paid"),
       isOnline,
       isCut,
       status: isCut ? "cut" : isOnline ? "online" : "offline",
+      dhcpPinned,
       blockDetails: {
         firewallBlocked: isFirewallBlocked,
         wifiAclBlocked: isWifiAclBlocked,
         identityBanned: isIdentityBanned,
+        dnsBlocked: isDnsBlocked,
+        timeRuleActive: hasTimeRule,
       },
       connection: {
-        type: wifiInfo ? "wifi" : "cable",
-        portOrSsid: wifiInfo ? `SSID (${wifiInfo.band || "Wi-Fi"})` : (matched?.port || "LAN"),
-        rssi: wifiInfo?.rssi || null,
-        txRate: wifiInfo?.txRate || null,
-        rxRate: wifiInfo?.rxRate || null,
+        type: resolved.connectionType,
+        portOrSsid: resolved.interfaceLabel,
+        ssidInstId: resolved.ssidInstId || null,
+        rssi: resolved.wifiInfo?.rssi || null,
+        txRate: resolved.wifiInfo?.txRate || null,
+        rxRate: resolved.wifiInfo?.rxRate || null,
       },
-      linkTime: matched?.linkTime || null,
+      linkTime: resolved.knownDev?.linkTime || resolved.wifiInfo?.linkTime || null,
     },
   });
 }

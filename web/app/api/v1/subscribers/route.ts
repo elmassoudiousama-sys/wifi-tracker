@@ -1,12 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { authorizeApiKey, readState, writeState, mergeDevicesWithMeta, WifiClient } from "@/lib/store";
+import { authorizeApiKey, readState, writeState } from "@/lib/store";
+import {
+  buildSubscribers,
+  extractApiKeyForUrls,
+  getAgentStatus,
+  getRequestBaseUrl,
+  isValidMac,
+  normalizeMac,
+} from "@/lib/apiV1";
 
 export const dynamic = "force-dynamic";
 
 /**
  * GET /api/v1/subscribers
  * Returns all active subscribers, sub-routers, and connected devices
- * with their connection type, IP, MAC, friendly name, and block/active status.
+ * with their connection type, router capabilities, IP, MAC, friendly name, and block/active status.
  */
 export async function GET(req: NextRequest) {
   const auth = authorizeApiKey(req);
@@ -15,98 +23,71 @@ export async function GET(req: NextRequest) {
   }
 
   const state = await readState();
-  const metaMap = state.deviceMeta || {};
-  const knownDevices = mergeDevicesWithMeta(state.devices || [], metaMap);
+  const baseUrl = getRequestBaseUrl(req);
+  const apiKey = extractApiKeyForUrls(req);
+  const subscribers = buildSubscribers(state, baseUrl, apiKey);
 
-  // Group blocked MACs
-  const firewallBlockedMacs = new Set(
-    (state.blockedRules || []).map((r) => r.mac.toUpperCase())
-  );
-  const wifiAclBlockedMacs = new Set(
-    (state.wlanAclRules || []).map((r) => r.mac.toUpperCase())
-  );
-  const identityBannedMacs = new Set(
-    (state.bannedIdentities || []).map((b) => b.sourceMac.toUpperCase())
-  );
-
-  // Map of online wifi clients
-  const wifiMap = new Map<string, WifiClient>();
-  for (const w of state.wifiClients || []) {
-    wifiMap.set(w.mac.toUpperCase(), w);
-  }
-
-  // Combine cable and wifi clients
-  const subscribers = knownDevices.map((d) => {
-    const upperMac = d.mac.toUpperCase();
-    const wifiInfo = wifiMap.get(upperMac);
-    const meta = metaMap[upperMac] || {};
-
-    const isFirewallBlocked = firewallBlockedMacs.has(upperMac) || Boolean(d.blocked);
-    const isWifiAclBlocked = wifiAclBlockedMacs.has(upperMac);
-    const isIdentityBanned = identityBannedMacs.has(upperMac);
-    const isBlocked = isFirewallBlocked || isWifiAclBlocked || isIdentityBanned;
-
-    const blockMethods: string[] = [];
-    if (isFirewallBlocked) blockMethods.push("firewall");
-    if (isWifiAclBlocked) blockMethods.push("wifi_acl");
-    if (isIdentityBanned) blockMethods.push("identity_engine");
-
-    const isWifi = Boolean(wifiInfo) || d.medium === "wifi";
-    const portOrSsid = wifiInfo ? `SSID: ${wifiInfo.band || "Wi-Fi"}` : (d.port || "LAN");
-
-    return {
-      mac: upperMac,
-      ip: wifiInfo?.ip || d.ip || d.expectedIp || "0.0.0.0",
-      name: meta.name || d.name || wifiInfo?.hostname || "مشترك",
-      vendor: d.vendor || "Unknown Vendor",
-      connectionType: isWifi ? "wifi" : "cable",
-      interface: portOrSsid,
-      isOnline: Boolean(d.online || wifiInfo),
-      isBlocked,
-      paymentStatus: meta.paymentStatus || "paid",
-      blockMethods,
-      customNote: meta.note || "",
-      linkTime: d.linkTime || null,
-      txRate: wifiInfo?.txRate || null,
-      rxRate: wifiInfo?.rxRate || null,
-    };
-  });
+  const ssids = (state.wlanSsids || []).map((s) => ({
+    instId: s.instId,
+    alias: s.alias,
+    essid: s.essid,
+    band: s.band,
+    enable: s.enable,
+    hidden: s.hidden,
+    isolation: s.isolation,
+    maxUsers: s.maxUsers,
+    aclPolicy: s.aclPolicy || "Disabled",
+  }));
 
   return NextResponse.json({
     ok: true,
+    agentStatus: getAgentStatus(state),
     count: subscribers.length,
+    subRouterCount: subscribers.filter((s) => s.isSubRouter).length,
     onlineCount: subscribers.filter((s) => s.isOnline).length,
     cutCount: subscribers.filter((s) => s.isBlocked).length,
+    rogueDhcp: state.rogueDhcp || null,
+    ssids,
+    radios: state.wlanRadios || [],
     subscribers,
   });
 }
 
 /**
  * POST /api/v1/subscribers
- * Update subscriber metadata (friendly name, note, contact).
+ * Update subscriber metadata (friendly name, note, paymentStatus, group, category).
  */
 export async function POST(req: NextRequest) {
-  const auth = authorizeApiKey(req);
-  if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: 401 });
-  }
-
   try {
-    const body = await req.json();
-    const { mac, name, note } = body;
-    if (!mac || typeof mac !== "string") {
-      return NextResponse.json({ error: "MAC address is required" }, { status: 400 });
+    const body = await req.json().catch(() => ({}));
+    const auth = authorizeApiKey(req, body?.api_key || body?.apiKey || body?.key);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: 401 });
     }
 
-    const upperMac = mac.trim().toUpperCase();
+    const { mac, name, note, paymentStatus, group, category } = body;
+    const upperMac = normalizeMac(mac);
+    if (!upperMac || !isValidMac(upperMac)) {
+      return NextResponse.json(
+        { error: "Valid MAC address is required (e.g. AA:BB:CC:DD:EE:FF)" },
+        { status: 400 }
+      );
+    }
+
     const state = await readState();
     state.deviceMeta = state.deviceMeta || {};
 
     const existing = state.deviceMeta[upperMac] || {};
+    const validPayment =
+      paymentStatus === "paid" || paymentStatus === "late" ? paymentStatus : existing.paymentStatus;
+
     state.deviceMeta[upperMac] = {
       ...existing,
-      name: name ? String(name).trim() : existing.name,
-      note: note !== undefined ? String(note).trim() : existing.note,
+      ...(name !== undefined ? { name: String(name).trim() } : {}),
+      ...(note !== undefined ? { note: String(note).trim() } : {}),
+      ...(group !== undefined ? { group: String(group).trim() } : {}),
+      ...(category !== undefined ? { category: String(category).trim() } : {}),
+      ...(validPayment ? { paymentStatus: validPayment } : {}),
     };
 
     state.devicesDirty = true;
@@ -117,8 +98,11 @@ export async function POST(req: NextRequest) {
       message: `تم تحديث بيانات المشترك ${upperMac} بنجاح`,
       subscriber: {
         mac: upperMac,
-        name: state.deviceMeta[upperMac].name,
-        note: state.deviceMeta[upperMac].note,
+        name: state.deviceMeta[upperMac].name || null,
+        note: state.deviceMeta[upperMac].note || "",
+        group: state.deviceMeta[upperMac].group || "",
+        category: state.deviceMeta[upperMac].category || null,
+        paymentStatus: state.deviceMeta[upperMac].paymentStatus || "paid",
       },
     });
   } catch (err: unknown) {

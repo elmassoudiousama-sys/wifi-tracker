@@ -1,7 +1,7 @@
 export type StatusFilter = "all" | "online" | "offline" | "blocked";
 export type SortCol = "status" | "name" | "ip" | "port";
 export type SortDir = "asc" | "desc";
-export type View = "overview" | "cable" | "wifi" | "gateway" | "security" | "dns" | "activity";
+export type View = "overview" | "cable" | "wifi" | "gateway" | "security" | "dns" | "activity" | "api";
 export type DrawerTab = "info" | "network" | "actions";
 
 export interface HistoryPoint {

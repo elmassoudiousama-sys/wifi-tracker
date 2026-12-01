@@ -724,6 +724,7 @@ export function useDashboardState() {
     gateway: "بوابة الرواتر",
     security: "الأمان والحظر",
     dns: "فلترة المواقع (DNS)",
+    api: "API والفوترة",
     activity: "السجل والأحداث",
   };
 

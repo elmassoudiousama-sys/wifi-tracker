@@ -88,8 +88,8 @@ export async function POST(req: NextRequest) {
         for (const p of lanPorts) {
           const pname = String(p.port || p.name || "");
           if (!pname) continue;
-          const rx = Number(p.rxBytes || 0);
-          const tx = Number(p.txBytes || 0);
+          const rx = Number(p.outBytes ?? p.rxBytes ?? 0);
+          const tx = Number(p.inBytes ?? p.txBytes ?? 0);
           nextBytes[pname] = { rx, tx };
           const old = prevBytes[pname];
           if (old) {
