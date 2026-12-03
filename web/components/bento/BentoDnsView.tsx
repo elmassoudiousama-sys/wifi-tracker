@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { useDashboard } from "@/features/dashboard/DashboardContext";
+import { PRIVACY_EXCLUDED_MACS, resolvePrivacyExcludedIps } from "@/lib/privacy";
 
 export function BentoDnsView() {
   const { state, sendCommand } = useDashboard();
@@ -11,7 +12,14 @@ export function BentoDnsView() {
   const isRoutedThroughAgent = dhcpDns?.dns1 === agentIp;
 
   const userRules = useMemo(() => dns?.userRules || [], [dns?.userRules]);
-  const queryLog = useMemo(() => dns?.queryLog || [], [dns?.queryLog]);
+  const privacyExcludedIps = useMemo(() => resolvePrivacyExcludedIps(state), [state]);
+  const queryLog = useMemo(
+    () =>
+      (dns?.queryLog || []).filter(
+        (item) => !privacyExcludedIps.has(String(item.client || "").trim())
+      ),
+    [dns?.queryLog, privacyExcludedIps]
+  );
 
   const [ruleInput, setRuleInput] = useState("");
   const [ruleMode, setRuleMode] = useState<"block_domain" | "block_word" | "allow_domain">("block_domain");
@@ -24,10 +32,15 @@ export function BentoDnsView() {
   const uniqueClients = useMemo(() => {
     const map = new Map<string, string>();
     for (const w of state?.wifiClients || []) {
+      const mac = String(w.mac || "").trim().toUpperCase();
+      if (PRIVACY_EXCLUDED_MACS.has(mac)) continue;
       if (w.ip) map.set(w.ip, w.hostname || w.ip);
     }
     for (const d of state?.devices || []) {
-      if (d.expectedIp) map.set(d.expectedIp, d.name || d.expectedIp);
+      const mac = String(d.mac || "").trim().toUpperCase();
+      if (PRIVACY_EXCLUDED_MACS.has(mac)) continue;
+      const clientIp = d.ip || d.expectedIp;
+      if (clientIp) map.set(clientIp, d.name || clientIp);
     }
     for (const q of queryLog) {
       if (q.client && !map.has(q.client)) map.set(q.client, q.clientName || q.client);

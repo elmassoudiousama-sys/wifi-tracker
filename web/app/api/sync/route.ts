@@ -6,6 +6,7 @@ import {
   writeHistoryArchive,
   writeState,
 } from "@/lib/store";
+import { sanitizeStatePrivacy } from "@/lib/privacy";
 
 export async function POST(req: NextRequest) {
   const secret =
@@ -38,36 +39,38 @@ export async function POST(req: NextRequest) {
     responsePayload.addedDevices = prev.addedDevices || [];
   }
 
-  await writeState({
-    ...prev,
-    updatedAt: body.updatedAt || now,
-    totalKnown: mergedDevices.length,
-    onlineCount: mergedDevices.filter((d) => d.online).length,
-    unknownCount: (body.unknownDevices || []).length,
-    devices: mergedDevices,
-    wifiClients: body.wifiClients || prev.wifiClients || [],
-    unknownDevices: body.unknownDevices || [],
-    blockedRules: body.blockedRules ?? [],
-    wlanAclRules: body.wlanAclRules ?? prev.wlanAclRules ?? [],
-    bannedIdentities: body.bannedIdentities ?? prev.bannedIdentities ?? [],
-    wlanSsids: body.wlanSsids || prev.wlanSsids || [],
-    wlanRadios: body.wlanRadios || prev.wlanRadios || [],
-    dhcpStaticRules: body.dhcpStaticRules ?? prev.dhcpStaticRules ?? [],
-    dhcpLeases: body.dhcpLeases || prev.dhcpLeases || [],
-    routerHealth: body.routerHealth || prev.routerHealth || undefined,
-    agentHealth: body.agentHealth || prev.agentHealth || undefined,
-    dnsFilter: body.dnsFilter || prev.dnsFilter || undefined,
-    portMirror: body.portMirror || prev.portMirror || undefined,
-    lanPorts: body.lanPorts || prev.lanPorts || [],
-    lanPortRates: body.lanPortRates || prev.lanPortRates || [],
-    blackoutHistory: body.blackoutHistory || prev.blackoutHistory || [],
-    rogueDhcp: body.rogueDhcp || prev.rogueDhcp || undefined,
-    diagnostics: body.diagnostics || prev.diagnostics || undefined,
-    correlationInsights: body.correlationInsights ?? prev.correlationInsights ?? [],
-    alerts: mergedAlerts,
-    commands: [],
-    devicesDirty: false,
-  });
+  await writeState(
+    sanitizeStatePrivacy({
+      ...prev,
+      updatedAt: body.updatedAt || now,
+      totalKnown: mergedDevices.length,
+      onlineCount: mergedDevices.filter((d) => d.online).length,
+      unknownCount: (body.unknownDevices || []).length,
+      devices: mergedDevices,
+      wifiClients: body.wifiClients || prev.wifiClients || [],
+      unknownDevices: body.unknownDevices || [],
+      blockedRules: body.blockedRules ?? [],
+      wlanAclRules: body.wlanAclRules ?? prev.wlanAclRules ?? [],
+      bannedIdentities: body.bannedIdentities ?? prev.bannedIdentities ?? [],
+      wlanSsids: body.wlanSsids || prev.wlanSsids || [],
+      wlanRadios: body.wlanRadios || prev.wlanRadios || [],
+      dhcpStaticRules: body.dhcpStaticRules ?? prev.dhcpStaticRules ?? [],
+      dhcpLeases: body.dhcpLeases || prev.dhcpLeases || [],
+      routerHealth: body.routerHealth || prev.routerHealth || undefined,
+      agentHealth: body.agentHealth || prev.agentHealth || undefined,
+      dnsFilter: body.dnsFilter || prev.dnsFilter || undefined,
+      portMirror: body.portMirror || prev.portMirror || undefined,
+      lanPorts: body.lanPorts || prev.lanPorts || [],
+      lanPortRates: body.lanPortRates || prev.lanPortRates || [],
+      blackoutHistory: body.blackoutHistory || prev.blackoutHistory || [],
+      rogueDhcp: body.rogueDhcp || prev.rogueDhcp || undefined,
+      diagnostics: body.diagnostics || prev.diagnostics || undefined,
+      correlationInsights: body.correlationInsights ?? prev.correlationInsights ?? [],
+      alerts: mergedAlerts,
+      commands: [],
+      devicesDirty: false,
+    })
+  );
 
   // Throttled Neon History Archive (every ~5 minutes) for 31-day per-port GB & blackout history
   try {

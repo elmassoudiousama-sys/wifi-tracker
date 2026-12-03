@@ -172,9 +172,70 @@ _LAST_DHCP_STATIC: List[Dict[str, str]] = []
 _LAST_DHCP_DNS: Dict[str, str] = {}
 _SCHEDULE_BLOCKED_MACS: Set[str] = set()
 AGH_URL = "http://127.0.0.1:3000/control"
+# Privacy-excluded MAC addresses (do not track DNS query logs or visit alerts; never hardcode IP to avoid router IP collisions)
+PRIVACY_EXCLUDED_MACS: Set[str] = {"DE:BE:10:65:2B:A5"}
+_ROUTER_VENDOR_HINTS = (
+    "tp-link",
+    "tplink",
+    "tenda",
+    "belkin",
+    "d-link",
+    "dlink",
+    "netgear",
+    "mikrotik",
+    "mercusys",
+    "router",
+)
 
 
-def _collect_adguard_state(dhcp_dns: Dict[str, str]) -> Dict[str, Any]:
+def _resolve_privacy_excluded_ips(
+    wifi_clients: Optional[List[Dict[str, Any]]] = None,
+    devices: Optional[List[Dict[str, Any]]] = None,
+    unknown_devices: Optional[List[Dict[str, Any]]] = None,
+    dhcp_leases: Optional[List[Dict[str, Any]]] = None,
+) -> Set[str]:
+    """Resolve current live IPs belonging exclusively to PRIVACY_EXCLUDED_MACS,
+    skipping any IP currently held by a router (e.g. shared DHCP/expected IP)."""
+    if not PRIVACY_EXCLUDED_MACS:
+        return set()
+    active_router_ips: Set[str] = set()
+    candidate_ips: Set[str] = set()
+
+    def _is_router_item(item: Dict[str, Any], mac: str) -> bool:
+        if mac in PRIVACY_EXCLUDED_MACS:
+            return False
+        if item.get("category") == "router":
+            return True
+        dinfo = item.get("discoveryInfo") or {}
+        if dinfo.get("deviceTypeGuess") == "router" or dinfo.get("isGatewayDevice"):
+            return True
+        v = str(item.get("vendor") or "").lower()
+        return any(h in v for h in _ROUTER_VENDOR_HINTS)
+
+    for grp in (devices or [], wifi_clients or [], unknown_devices or []):
+        for item in grp:
+            mac = norm_mac(item.get("mac", ""))
+            ip = str(item.get("ip") or "").strip()
+            if not ip:
+                continue
+            if _is_router_item(item, mac):
+                active_router_ips.add(ip)
+            if mac in PRIVACY_EXCLUDED_MACS:
+                candidate_ips.add(ip)
+
+    for dl in dhcp_leases or []:
+        mac = norm_mac(dl.get("mac") or dl.get("MACAddr") or "")
+        ip = str(dl.get("ip") or dl.get("IPAddr") or "").strip()
+        if ip and mac in PRIVACY_EXCLUDED_MACS:
+            candidate_ips.add(ip)
+
+    return candidate_ips - active_router_ips
+
+
+def _collect_adguard_state(
+    dhcp_dns: Dict[str, str],
+    privacy_ips: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
     """Fetch live status, filtering rules, toggles, and recent query log from local AdGuard Home."""
     out: Dict[str, Any] = {
         "running": False,
@@ -221,18 +282,22 @@ def _collect_adguard_state(dhcp_dns: Dict[str, str]) -> Dict[str, Any]:
         pass
 
     try:
-        ql = requests.get(f"{AGH_URL}/querylog", params={"limit": 60}, timeout=2)
+        ql = requests.get(f"{AGH_URL}/querylog", params={"limit": 150}, timeout=2)
         if ql.ok:
             rows = ql.json().get("data") or []
+            excluded_set = privacy_ips or set()
             parsed = []
-            for item in rows[:60]:
+            for item in rows:
+                client_ip = str(item.get("client") or "").strip()
+                if client_ip and client_ip in excluded_set:
+                    continue
                 q = item.get("question") or {}
                 cinfo = item.get("client_info") or {}
                 reason = str(item.get("reason") or "")
                 parsed.append(
                     {
                         "time": str(item.get("time") or ""),
-                        "client": str(item.get("client") or ""),
+                        "client": client_ip,
                         "clientName": str(cinfo.get("name") or ""),
                         "domain": str(q.get("name") or ""),
                         "type": str(q.get("type") or "A"),
@@ -240,6 +305,8 @@ def _collect_adguard_state(dhcp_dns: Dict[str, str]) -> Dict[str, Any]:
                         "blocked": "Filtered" in reason,
                     }
                 )
+                if len(parsed) >= 60:
+                    break
             out["queryLog"] = parsed
     except Exception:
         pass
@@ -815,7 +882,13 @@ def _refresh_payload_after_commands(
     except Exception:
         pass
     try:
-        payload["dnsFilter"] = _collect_adguard_state(_LAST_DHCP_DNS)
+        p_ips = _resolve_privacy_excluded_ips(
+            wifi_clients=payload.get("wifiClients"),
+            devices=payload.get("devices"),
+            unknown_devices=payload.get("unknownDevices"),
+            dhcp_leases=payload.get("dhcpLeases"),
+        )
+        payload["dnsFilter"] = _collect_adguard_state(_LAST_DHCP_DNS, privacy_ips=p_ips)
     except Exception:
         pass
     payload["bannedIdentities"] = list(_IDENTITY_ENGINE.banned.values())
@@ -1619,13 +1692,14 @@ def run_once(
             )
             if mac not in seen_unknown:
                 seen_unknown.add(mac)
-                dev_label = friendly or info.get("hostname") or "Unknown"
-                same_note = ""
-                if id_info and id_info.get("likelySameAsName"):
-                    same_note = f" [نفس الجهاز؟ ← {id_info['likelySameAsName']} ({id_info.get('matchConfidence', 0)}%)]"
-                msg = f"NEW DEVICE: {dev_label} ({info.get('ip')}) MAC {mac} on {info.get('port')}{same_note}"
-                alerts.append({"type": "new_device", "mac": mac, "name": dev_label, "message": msg})
-                send_telegram(cfg, msg)
+                if mac not in PRIVACY_EXCLUDED_MACS:
+                    dev_label = friendly or info.get("hostname") or "Unknown"
+                    same_note = ""
+                    if id_info and id_info.get("likelySameAsName"):
+                        same_note = f" [نفس الجهاز؟ ← {id_info['likelySameAsName']} ({id_info.get('matchConfidence', 0)}%)]"
+                    msg = f"NEW DEVICE: {dev_label} ({info.get('ip')}) MAC {mac} on {info.get('port')}{same_note}"
+                    alerts.append({"type": "new_device", "mac": mac, "name": dev_label, "message": msg})
+                    send_telegram(cfg, msg)
 
     blocked_rules = [
         {
@@ -1781,7 +1855,15 @@ def run_once(
         "diagnostics": _LAST_WAN_DIAG,
         "correlationInsights": correlation_insights,
         "agentHealth": _collect_agent_health(wifi_clients, cfg),
-        "dnsFilter": _collect_adguard_state(_LAST_DHCP_DNS),
+        "dnsFilter": _collect_adguard_state(
+            _LAST_DHCP_DNS,
+            privacy_ips=_resolve_privacy_excluded_ips(
+                wifi_clients=wifi_clients,
+                devices=device_states,
+                unknown_devices=unknown_cable,
+                dhcp_leases=dhcp_leases,
+            ),
+        ),
         "alerts": alerts,
     }
 
